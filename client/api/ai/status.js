@@ -9,8 +9,11 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
+  const apiKey = (process.env.GROQ_API_KEY || '').trim();
+  const model = (process.env.GROQ_MODEL || DEFAULT_MODEL).trim();
   res.status(200).json({
-    available: true,
-    model: process.env.GROQ_MODEL || DEFAULT_MODEL,
+    available: Boolean(apiKey),
+    model,
+    agent: true,
   });
 }

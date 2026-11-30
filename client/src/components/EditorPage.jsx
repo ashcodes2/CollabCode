@@ -865,6 +865,13 @@ function EditRequestPopup({ req, onApprove, onDeny }) {
   );
 }
 
+function resolveSocketEndpoint() {
+  const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  const rawBackend = import.meta.env.VITE_BACKEND_URL;
+  const configuredBackend = typeof rawBackend === 'string' && rawBackend.trim() ? rawBackend.trim().replace(/\/+$/, '') : null;
+  return configuredBackend || (isLocal ? 'http://localhost:3001' : null);
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ── Main CollabCode Frontend Web IDE Component ────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
@@ -881,8 +888,12 @@ export default function EditorPage() {
   });
   const [adminToken] = useState(() => localStorage.getItem(`collab_admin_token_${roomId}`) || null);
   const [canEdit, setCanEdit] = useState(() => {
-    const rid = new URLSearchParams(window.location.search).get('room') ?? '';
-    return sessionStorage.getItem(`can_edit_${rid}`) === 'true';
+    const params = new URLSearchParams(window.location.search);
+    const rid = params.get('room') || roomId;
+    if (params.get('readonly') === '1') return false;
+    if (sessionStorage.getItem(`can_edit_${rid}`) === 'true') return true;
+    if (!resolveSocketEndpoint() && !localStorage.getItem(`room_pass_${rid}`)) return true;
+    return false;
   });
   const [isAdmin, setIsAdmin] = useState(false);
   const [incomingRequests, setIncomingRequests] = useState([]);
@@ -896,7 +907,18 @@ export default function EditorPage() {
 
   // ── Frontend Workspace States ─────────────────────────────────────────────
   const [workspaceMode, setWorkspaceMode] = useState('code'); // 'code' | 'ai'
-  const [fileTree, setFileTree] = useState(DEFAULT_TREE);
+  const [fileTree, setFileTree] = useState(() => {
+    if (!resolveSocketEndpoint()) {
+      try {
+        const saved = localStorage.getItem(`collabcode_local_tree_${roomId}`);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) return parsed;
+        }
+      } catch { /* ignore */ }
+    }
+    return DEFAULT_TREE;
+  });
   const [activeFilePath, setActiveFilePath] = useState('index.html');
   const [openTabs, setOpenTabs] = useState(['index.html', 'style.css', 'script.js']);
   const [dirtyFiles, setDirtyFiles] = useState(new Set());
@@ -1096,12 +1118,52 @@ export default function EditorPage() {
     return () => clearTimeout(timer);
   }, [fileTree, previewFilePath]);
 
+  const tabClientIdRef = useRef(Math.random().toString(36).slice(2));
+  const isApplyingLocalBroadcast = useRef(false);
+  const broadcastChannelRef = useRef(null);
+
+  // Standalone persistence & same-browser multi-tab sync when deployed without a Socket.IO server
+  useEffect(() => {
+    if (resolveSocketEndpoint()) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(`collabcode_local_room_${roomId}`);
+    broadcastChannelRef.current = ch;
+    ch.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.senderId === tabClientIdRef.current || !msg.tree) return;
+      isApplyingLocalBroadcast.current = true;
+      setFileTree(msg.tree);
+      Object.entries(msg.tree).forEach(([fp, node]) => {
+        if (node && node.type === 'file' && typeof node.value === 'string') {
+          syncExternalValueToMonaco(fp, node.value);
+        }
+      });
+      setTimeout(() => { isApplyingLocalBroadcast.current = false; }, 40);
+    };
+    return () => {
+      broadcastChannelRef.current = null;
+      ch.close();
+    };
+  }, [roomId, syncExternalValueToMonaco]);
+
+  useEffect(() => {
+    if (resolveSocketEndpoint()) return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(`collabcode_local_tree_${roomId}`, JSON.stringify(fileTree));
+      } catch { /* ignore */ }
+      if (!isApplyingLocalBroadcast.current && broadcastChannelRef.current) {
+        try {
+          broadcastChannelRef.current.postMessage({ senderId: tabClientIdRef.current, tree: fileTree });
+        } catch { /* ignore */ }
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [fileTree, roomId]);
+
   // ── Socket.io + Yjs Real-Time Synchronization (PRESERVED) ─────────────────
   useEffect(() => {
-    const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    const rawBackend = import.meta.env.VITE_BACKEND_URL;
-    const configuredBackend = typeof rawBackend === 'string' && rawBackend.trim() ? rawBackend.trim().replace(/\/+$/, '') : null;
-    const socketEndpoint = configuredBackend || (isLocal ? 'http://localhost:3001' : null);
+    const socketEndpoint = resolveSocketEndpoint();
 
     if (!socketEndpoint) return;
 
