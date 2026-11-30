@@ -1175,15 +1175,25 @@ export default function EditorPage() {
 
     socket.on('connect', () => {
       setIsConnected(true);
-      const latestToken = localStorage.getItem(`collab_admin_token_${roomId}`) || adminToken;
+      const isForcedReadOnly = new URLSearchParams(window.location.search).get('readonly') === '1';
+      const latestToken = isForcedReadOnly ? null : (localStorage.getItem(`collab_admin_token_${roomId}`) || adminToken);
       socket.emit('join-room', { roomId, adminToken: latestToken });
-      socket.emit('sync-tree-snapshot', roomId, fileTreeRef.current);
+      if (!isForcedReadOnly) {
+        socket.emit('sync-tree-snapshot', roomId, fileTreeRef.current);
+      }
     });
 
     socket.on('disconnect', () => setIsConnected(false));
     socket.on('connect_error', () => setIsConnected(false));
 
     socket.on('room-role', ({ isAdmin: f, canEdit: ce, adminToken: returnedToken }) => {
+      const isForcedReadOnly = new URLSearchParams(window.location.search).get('readonly') === '1';
+      if (isForcedReadOnly) {
+        setIsAdmin(false);
+        setCanEdit(false);
+        sessionStorage.removeItem(`can_edit_${roomId}`);
+        return;
+      }
       setIsAdmin(f);
       const isAllowed = f || Boolean(ce);
       setCanEdit(isAllowed);
