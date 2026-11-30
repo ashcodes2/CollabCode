@@ -835,20 +835,37 @@ function executeCreateTaskPlan(fileTree, args, roomId) {
 /**
  * update_task_step: Update step status in an active plan
  */
-function executeUpdateTaskStep(fileTree, args, roomId, activePlan) {
+function executeUpdateTaskStep(fileTree, args, roomId, activePlan, activeProposal = null) {
   const { updatePlanStep } = require('./taskExecutionEngine');
   try {
     if (!activePlan) {
       return { success: false, error: 'No active execution plan found to update.' };
     }
-    const updated = updatePlanStep(activePlan, args.step_id, {
-      status: args.status,
-      outputSummary: args.summary,
+
+    let requestedStatus = args.status;
+    let summary = args.summary;
+    const stepUpdates = {
+      status: requestedStatus,
+      outputSummary: summary,
       errorDetails: args.error_details || null,
-    });
+    };
+
+    if (activeProposal && activeProposal.status === 'pending') {
+      stepUpdates.proposalId = activeProposal.proposalId;
+      stepUpdates.proposalStatus = 'pending';
+      // Keep file-modification steps in_progress until user explicitly approves the pending diff
+      if (requestedStatus === 'completed') {
+        stepUpdates.status = 'in_progress';
+        stepUpdates.outputSummary = `${summary ? `${summary} ` : ''}(Awaiting user approval of diff preview ${activeProposal.proposalId}.)`;
+      }
+    }
+
+    const updated = updatePlanStep(activePlan, args.step_id, stepUpdates);
     return {
       success: true,
-      message: `Step "${args.step_id}" updated to status "${args.status}".`,
+      message: stepUpdates.status !== requestedStatus
+        ? `Step "${args.step_id}" kept in "${stepUpdates.status}" until the pending proposal is approved by the user.`
+        : `Step "${args.step_id}" updated to status "${stepUpdates.status}".`,
       taskPlan: updated,
     };
   } catch (err) {
@@ -869,7 +886,7 @@ function executeUpdateTaskStep(fileTree, args, roomId, activePlan) {
  * @param {object} args - Parsed arguments from the LLM
  * @param {object} fileTree - The active project's file tree
  * @param {string|null} [roomId] - Active room ID
- * @param {object} [context] - Execution context (e.g. activePlan)
+ * @param {object} [context] - Execution context (e.g. activePlan, activeProposal)
  * @returns {object} Tool execution result
  */
 function executeTool(toolName, args, fileTree, roomId = null, context = {}) {
@@ -891,7 +908,7 @@ function executeTool(toolName, args, fileTree, roomId = null, context = {}) {
     case 'create_task_plan':
       return executeCreateTaskPlan(fileTree, args || {}, roomId);
     case 'update_task_step':
-      return executeUpdateTaskStep(fileTree, args || {}, roomId, context.activeTaskPlan);
+      return executeUpdateTaskStep(fileTree, args || {}, roomId, context.activeTaskPlan, context.activeProposal);
     case 'propose_file_edit':
       return executeProposeFileEdit(fileTree, args || {}, roomId);
     case 'propose_file_changes':

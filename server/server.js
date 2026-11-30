@@ -240,18 +240,21 @@ io.on('connection', (socket) => {
       const updateArray = new Uint8Array(update);
       Y.applyUpdate(doc, updateArray);
 
-      // Keep file tree value in sync
+      // Keep file tree value in sync (never clobber non-empty tree value if Yjs delta has unresolved origins)
       if (!fileTrees.has(roomId)) fileTrees.set(roomId, {});
       const tree = fileTrees.get(roomId);
       const latestValue = doc.getText('content').toString();
+      const hasPendingStructs = Boolean(doc.store?.pendingStructs?.structs?.size > 0);
 
-      if (tree[fileName]) {
-        tree[fileName] = { ...tree[fileName], value: latestValue };
-      } else {
-        const name = fileName.split('/').pop();
-        const extMap = { html: 'html', css: 'css', js: 'javascript', ts: 'typescript', json: 'json' };
-        const ext = name.split('.').pop();
-        tree[fileName] = { type: 'file', name, language: extMap[ext] ?? 'plaintext', value: latestValue };
+      if (!(hasPendingStructs && latestValue === '' && tree[fileName]?.value)) {
+        if (tree[fileName]) {
+          tree[fileName] = { ...tree[fileName], value: latestValue };
+        } else {
+          const name = fileName.split('/').pop();
+          const extMap = { html: 'html', css: 'css', js: 'javascript', ts: 'typescript', json: 'json' };
+          const ext = name.split('.').pop();
+          tree[fileName] = { type: 'file', name, language: extMap[ext] ?? 'plaintext', value: latestValue };
+        }
       }
 
       // Relay to all OTHER clients in the room
@@ -355,21 +358,35 @@ io.on('connection', (socket) => {
     notifyRoomReload(roomId);
   });
 
-  // ── Sync snapshot to initialize fileTrees for Live Server ───────────────
+  // ── Sync snapshot to initialize fileTrees & canonical Yjs docs for new rooms ─
   socket.on('sync-tree-snapshot', (roomIdRaw, snapshot) => {
     if (typeof roomIdRaw !== 'string' || !snapshot || typeof snapshot !== 'object') return;
     const roomId = roomIdRaw.trim();
     if (!fileTrees.has(roomId)) fileTrees.set(roomId, {});
     const tree = fileTrees.get(roomId);
+    const docs = getRoomDocs(roomId);
+
     Object.entries(snapshot).forEach(([p, n]) => {
       const cleanP = sanitizePath(p);
-      if (cleanP && n && typeof n === 'object') {
+      if (cleanP && n && typeof n === 'object' && !tree[cleanP]) {
+        const cleanVal = typeof n.value === 'string' ? n.value.slice(0, 500000) : '';
         tree[cleanP] = {
           type: n.type === 'folder' ? 'folder' : 'file',
           name: typeof n.name === 'string' ? n.name.slice(0, 100) : 'untitled',
           language: typeof n.language === 'string' ? n.language.slice(0, 30) : 'plaintext',
-          value: typeof n.value === 'string' ? n.value.slice(0, 500000) : '',
+          value: cleanVal,
         };
+        if (tree[cleanP].type === 'file' && !docs.has(cleanP)) {
+          const doc = new Y.Doc();
+          if (cleanVal) {
+            doc.getText('content').insert(0, cleanVal);
+          }
+          docs.set(cleanP, doc);
+          const stateAsUpdate = Y.encodeStateAsUpdate(doc);
+          if (stateAsUpdate.length > 0) {
+            socket.emit('sync-step-1', { fileName: cleanP, update: Array.from(stateAsUpdate) });
+          }
+        }
       }
     });
   });

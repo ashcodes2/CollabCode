@@ -1283,8 +1283,10 @@ export default function AiChatWorkspace({
     } catch {}
     return null;
   });
+  const activeTaskPlanRef = useRef(activeTaskPlan);
 
   useEffect(() => {
+    activeTaskPlanRef.current = activeTaskPlan;
     try {
       if (activeTaskPlan) {
         localStorage.setItem(storageKey, JSON.stringify(activeTaskPlan));
@@ -1299,42 +1301,50 @@ export default function AiChatWorkspace({
     if (onApproveProposal) {
       await onApproveProposal(prop);
     }
-    setActiveTaskPlan(prev => {
-      if (!prev || !Array.isArray(prev.steps)) return prev;
-      const updatedSteps = prev.steps.map(s => {
-        const matchesProposal = (s.proposals && s.proposals.some(p => p.id === prop.id)) ||
-          (s.targetFiles && prop.changes && prop.changes.some(c => s.targetFiles.includes(c.path)));
-        if (matchesProposal) {
-          return {
-            ...s,
-            status: 'completed',
-            completedAt: new Date().toISOString(),
-            outputSummary: 'Changes approved and applied to project.',
-          };
-        }
-        return s;
+    const prev = activeTaskPlanRef.current;
+    if (!prev || !Array.isArray(prev.steps)) return;
+
+    let markedStep = false;
+    const updatedSteps = prev.steps.map(s => {
+      const matchesProposal = s.proposals && s.proposals.some(p => p.id === prop.proposalId || p.id === prop.id);
+      const matchesFile = s.targetFiles && prop.changes && prop.changes.some(c => s.targetFiles.includes(c.path));
+      const isActionableStep = s.status !== 'completed' && s.status !== 'skipped' && s.actionType !== 'test' && s.actionType !== 'verify';
+      const depsCompleted = !Array.isArray(s.dependencies) || s.dependencies.every(depId => {
+        const depStep = prev.steps.find(d => d.id === depId);
+        return depStep && depStep.status === 'completed';
       });
-      const completed = updatedSteps.filter(s => s.status === 'completed').length;
-      const total = updatedSteps.length;
-      const progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
-      const nextPending = updatedSteps.findIndex(s => s.status !== 'completed' && s.status !== 'skipped');
-
-      const updated = {
-        ...prev,
-        steps: updatedSteps,
-        currentStepIndex: nextPending >= 0 ? nextPending : total - 1,
-        stats: {
-          ...prev.stats,
-          completedSteps: completed,
-          progressPercent,
-        },
-        status: completed === total ? 'completed' : prev.status,
-        updatedAt: new Date().toISOString(),
-      };
-
-      setMessages(msgs => msgs.map(m => m.taskPlan?.planId === prev.planId ? { ...m, taskPlan: updated } : m));
-      return updated;
+      if (matchesProposal || (!markedStep && matchesFile && isActionableStep && depsCompleted)) {
+        markedStep = true;
+        return {
+          ...s,
+          status: 'completed',
+          completedAt: new Date().toISOString(),
+          outputSummary: 'Changes approved and applied to project.',
+        };
+      }
+      return s;
     });
+    const completed = updatedSteps.filter(s => s.status === 'completed').length;
+    const total = updatedSteps.length;
+    const progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
+    const nextPending = updatedSteps.findIndex(s => s.status !== 'completed' && s.status !== 'skipped');
+
+    const updated = {
+      ...prev,
+      steps: updatedSteps,
+      currentStepIndex: nextPending >= 0 ? nextPending : total - 1,
+      stats: {
+        ...prev.stats,
+        completedSteps: completed,
+        progressPercent,
+      },
+      status: completed === total ? 'completed' : prev.status,
+      updatedAt: new Date().toISOString(),
+    };
+
+    activeTaskPlanRef.current = updated;
+    setActiveTaskPlan(updated);
+    setMessages(msgs => msgs.map(m => m.taskPlan?.planId === prev.planId ? { ...m, taskPlan: updated } : m));
   }, [onApproveProposal, setMessages]);
 
   const [internalIsLoading, setInternalIsLoading] = useState(false);
@@ -1346,6 +1356,7 @@ export default function AiChatWorkspace({
   const setErrorMessage = parentSetErrorMessage || setInternalErrorMessage;
 
   const isSubmittingRef = useRef(false);
+  const lastSubmittedRef = useRef({ key: '', timestamp: 0 });
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
 
@@ -1375,14 +1386,29 @@ export default function AiChatWorkspace({
   ];
 
   // ── Send Message to Backend Groq Service ──────────────────────────────────
-  const handleSendMessage = async (textToSend, isRetry = false) => {
+  const handleSendMessage = async (textToSend, isRetry = false, taskPlanOverride = null) => {
     if (isSubmittingRef.current || isLoading) return;
 
     let historyToSend = messages;
+    const effectiveTaskPlan = taskPlanOverride !== null ? taskPlanOverride : activeTaskPlan;
 
     if (!isRetry) {
       const text = (textToSend ?? inputPrompt).trim();
       if (!text) return;
+
+      // Rule 3: Prevent accidental duplicate dispatch of the exact same prompt within 2.5s
+      const planSig = effectiveTaskPlan
+        ? `${effectiveTaskPlan.planId}:${(effectiveTaskPlan.steps || []).map(s => s.status).join(',')}`
+        : '';
+      const dedupeKey = `${text}::${planSig}`;
+      if (
+        lastSubmittedRef.current.key === dedupeKey &&
+        (Date.now() - lastSubmittedRef.current.timestamp) < 2500 &&
+        !/\b(regenerate|redo|re-run|rerun|retry|again|force)\b/i.test(text)
+      ) {
+        return;
+      }
+      lastSubmittedRef.current = { key: dedupeKey, timestamp: Date.now() };
 
       const userMessage = {
         id: `user-${Date.now()}`,
@@ -1408,18 +1434,26 @@ export default function AiChatWorkspace({
       const rawBackend = import.meta.env.VITE_BACKEND_URL;
       const configuredBackend = typeof rawBackend === 'string' && rawBackend.trim() ? rawBackend.trim().replace(/\/+$/, '') : null;
 
-      // Send sanitized history to backend
-      const payloadMessages = historyToSend
-        .filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.content)
-        .map(m => ({
+      // Rule 2: Send bounded conversation history (last 6 messages, exclude static greeting, compact older assistant replies)
+      const filteredHistory = historyToSend.filter(
+        m => m && (m.role === 'user' || m.role === 'assistant') && m.content && !String(m.content).startsWith("Hello! I'm **CollabCode AI**")
+      );
+      const payloadMessages = filteredHistory.slice(-6).map((m, idx, arr) => {
+        const isLast = idx === arr.length - 1;
+        const limit = m.role === 'assistant' ? 400 : 800;
+        const content = !isLast && m.content.length > limit
+          ? m.content.slice(0, limit) + '\n... [truncated]'
+          : m.content;
+        return {
           role: m.role,
-          content: m.content,
-        }));
+          content,
+        };
+      });
 
       // Build the request payload including roomId and fileTree for agent tools
       const requestPayload = { messages: payloadMessages };
       if (roomId) requestPayload.roomId = roomId;
-      if (activeTaskPlan) requestPayload.taskPlan = activeTaskPlan;
+      if (effectiveTaskPlan) requestPayload.taskPlan = effectiveTaskPlan;
       // Send a lightweight snapshot of the file tree for Vercel serverless (which has no in-memory fileTrees)
       if (fileTree && typeof fileTree === 'object' && Object.keys(fileTree).length > 0) {
         requestPayload.fileTree = fileTree;
@@ -1481,6 +1515,8 @@ export default function AiChatWorkspace({
         } catch (fetchErr) {
           if (fetchErr.name === 'AbortError') {
             lastErrorMessage = 'Network timeout: The AI service took longer than expected to respond. Please try again.';
+            console.warn(`[AI Chat] Request aborted reaching ${endpoint}:`, fetchErr.message);
+            break;
           } else {
             lastErrorMessage = fetchErr.message;
           }
@@ -1514,7 +1550,12 @@ export default function AiChatWorkspace({
         taskPlan: data.taskPlan || null,
       };
 
-      setMessages(prev => [...prev, assistantMessage]);
+      setMessages(prev => {
+        const synced = data.taskPlan
+          ? prev.map(m => m.taskPlan?.planId === data.taskPlan.planId ? { ...m, taskPlan: data.taskPlan } : m)
+          : prev;
+        return [...synced, assistantMessage];
+      });
     } catch (err) {
       console.error('Groq AI Chat Error:', err);
 
@@ -1580,9 +1621,17 @@ export default function AiChatWorkspace({
 
       if (action === 'approve') {
         const firstStep = updated.steps[0];
-        handleSendMessage(`Execution plan "${updated.title}" approved by user. Please begin executing ${firstStep.id}: ${firstStep.title}.`);
+        handleSendMessage(
+          `Execution plan "${updated.title}" approved by user. Please begin executing ${firstStep.id}: ${firstStep.title}.`,
+          false,
+          updated
+        );
       } else if (action === 'reject') {
-        handleSendMessage(`I have rejected this execution plan. Please inspect the project and propose an alternative approach.`);
+        handleSendMessage(
+          `I have rejected this execution plan. Please inspect the project and propose an alternative approach.`,
+          false,
+          updated
+        );
       }
     } catch (err) {
       console.error('Plan decision error:', err);
@@ -1626,7 +1675,11 @@ export default function AiChatWorkspace({
       if (action === 'resume') {
         const nextStep = updated.steps.find(s => s.status === 'pending' || s.status === 'in_progress');
         if (nextStep) {
-          handleSendMessage(`Execution resumed by user. Please continue executing ${nextStep.id}: ${nextStep.title}.`);
+          handleSendMessage(
+            `Execution resumed by user. Please continue executing ${nextStep.id}: ${nextStep.title}.`,
+            false,
+            updated
+          );
         }
       }
     } catch (err) {

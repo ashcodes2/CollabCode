@@ -224,7 +224,7 @@ function resolvePath(folderPath, href) {
 }
 
 // ── In-IDE Live Preview Builder with Console & Runtime Interceptor ────────────
-function buildSrcDoc(tree, targetPreviewPath) {
+function buildSrcDoc(tree, targetPreviewPath, initialPreviewStorage = {}) {
   // Determine entry HTML file
   let previewPath = targetPreviewPath;
   if (!previewPath || !tree[previewPath] || tree[previewPath].type !== 'file') {
@@ -239,11 +239,86 @@ function buildSrcDoc(tree, targetPreviewPath) {
   const htmlNode = tree[previewPath];
   const folderPath = previewPath.includes('/') ? previewPath.split('/').slice(0, -1).join('/') : '';
   let html = htmlNode.value ?? '';
+  const safeStorageSeed = JSON.stringify(initialPreviewStorage || {})
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/-->/g, '--\\u003e');
 
-  // Interceptor script to bridge console logs and uncaught runtime errors, plus interactive test harness (Phase 5)
+  // Interceptor script: isolated Storage shim (preserves sandbox security without allow-same-origin),
+  // console/error bridge, and Phase 5 runtime test harness.
   const consoleHookScript = `
 <script>
 (function() {
+  function createSandboxedStorage(seedObj, storageType) {
+    var store = Object.create(null);
+    if (seedObj && typeof seedObj === 'object') {
+      Object.keys(seedObj).forEach(function(k) {
+        if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+          store[k] = String(seedObj[k]);
+        }
+      });
+    }
+    function syncToHost(action, key, value) {
+      if (storageType !== 'localStorage') return;
+      try {
+        window.parent.postMessage({
+          type: 'collabcode-preview-storage',
+          action: action,
+          key: key,
+          value: value
+        }, '*');
+      } catch (e) {}
+    }
+    return {
+      get length() { return Object.keys(store).length; },
+      key: function(index) {
+        var keys = Object.keys(store);
+        return (index >= 0 && index < keys.length) ? keys[index] : null;
+      },
+      getItem: function(k) {
+        var key = String(k);
+        return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null;
+      },
+      setItem: function(k, v) {
+        var key = String(k);
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+        var val = String(v).slice(0, 4096);
+        store[key] = val;
+        syncToHost('set', key, val);
+      },
+      removeItem: function(k) {
+        var key = String(k);
+        delete store[key];
+        syncToHost('remove', key, null);
+      },
+      clear: function() {
+        store = Object.create(null);
+        syncToHost('clear', null, null);
+      }
+    };
+  }
+
+  var initialPreviewLs = ${safeStorageSeed};
+  ['localStorage', 'sessionStorage'].forEach(function(propName) {
+    var blocked = false;
+    try {
+      var testRef = window[propName];
+      testRef.setItem('__cc_storage_probe__', '1');
+      testRef.removeItem('__cc_storage_probe__');
+    } catch (e) {
+      blocked = true;
+    }
+    if (blocked) {
+      try {
+        Object.defineProperty(window, propName, {
+          configurable: true,
+          enumerable: true,
+          value: createSandboxedStorage(propName === 'localStorage' ? initialPreviewLs : null, propName)
+        });
+      } catch (defineErr) {}
+    }
+  });
+
   var collectedLogs = [];
   var isTestRunning = false;
 
@@ -619,6 +694,27 @@ function defineCollabCodeTheme(monaco) {
   });
   monaco.editor.setTheme('collabcode-dark');
   if (!emmetInitialized) {
+    const origRegister = monaco.languages.registerCompletionItemProvider.bind(monaco.languages);
+    monaco.languages.registerCompletionItemProvider = (langId, provider) => {
+      if (provider && typeof provider.provideCompletionItems === 'function') {
+        const origProvide = provider.provideCompletionItems.bind(provider);
+        provider = {
+          ...provider,
+          provideCompletionItems: (...args) => {
+            try {
+              const model = args[0];
+              if (!model || (typeof model.isDisposed === 'function' && model.isDisposed())) {
+                return { suggestions: [] };
+              }
+              return origProvide(...args);
+            } catch {
+              return { suggestions: [] };
+            }
+          },
+        };
+      }
+      return origRegister(langId, provider);
+    };
     try {
       emmetHTML(monaco, ['html', 'php', 'vue']);
       emmetCSS(monaco, ['css', 'scss', 'less']);
@@ -626,6 +722,8 @@ function defineCollabCodeTheme(monaco) {
       emmetInitialized = true;
     } catch {
       /* ignore */
+    } finally {
+      monaco.languages.registerCompletionItemProvider = origRegister;
     }
   }
 }
@@ -839,6 +937,17 @@ export default function EditorPage() {
   const [previewKey, setPreviewKey] = useState(0);
   const [splitPct, setSplitPct] = useState(52); // Monaco takes 52%, Preview takes 48%
   const isDraggingSplit = useRef(false);
+  const previewStorageKey = `collabcode_preview_store_${roomId}`;
+  const previewStorageRef = useRef((() => {
+    try {
+      const saved = localStorage.getItem(`collabcode_preview_store_${roomId}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      }
+    } catch { /* ignore */ }
+    return {};
+  })());
 
   // ── Responsive Mobile State ───────────────────────────────────────────────
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768);
@@ -873,22 +982,115 @@ export default function EditorPage() {
   const yjsDocs = useRef(new Map());
   const socketRef = useRef(null);
   const isApplyingRemote = useRef(false);
+  const activeFilePathRef = useRef(activeFilePath);
+  const fileTreeRef = useRef(fileTree);
   const editorRef = useRef(null);
+  const monacoRef = useRef(null);
   const previewIframeRef = useRef(null);
   const pendingRuntimeTestRequests = useRef(new Map());
   const [runtimeConsoleLogs, setRuntimeConsoleLogs] = useState([]);
+  const [isMonacoReady, setIsMonacoReady] = useState(false);
+  const [serverSyncTick, setServerSyncTick] = useState(0);
 
-  // Close menus on outside click
+  const syncExternalValueToMonaco = useCallback((filePath, newValue) => {
+    const monaco = monacoRef.current;
+    const editor = editorRef.current;
+    let model = null;
+    if (monaco?.editor) {
+      try {
+        model = monaco.editor.getModel(monaco.Uri.parse(filePath)) || null;
+        if (!model) {
+          const allModels = monaco.editor.getModels() || [];
+          model = allModels.find(m => {
+            const p = (m.uri?.path || '').replace(/^\/+/, '');
+            return p === filePath.replace(/^\/+/, '');
+          }) || null;
+        }
+      } catch { /* ignore */ }
+    }
+    if (!model && filePath === activeFilePathRef.current && editor) {
+      model = editor.getModel();
+    }
+    if (!model || model.isDisposed?.()) return;
+    const nextStr = newValue ?? '';
+    if (model.getValue() === nextStr) return;
+
+    isApplyingRemote.current = true;
+    try {
+      const isCurrentActive = editor && filePath === activeFilePathRef.current;
+      const savedPos = isCurrentActive ? editor.getPosition() : null;
+      const savedSel = isCurrentActive ? editor.getSelections() : null;
+      model.pushEditOperations(
+        savedSel || [],
+        [{ range: model.getFullModelRange(), text: nextStr }],
+        () => savedSel || null
+      );
+      if (isCurrentActive && savedPos) {
+        const maxLine = model.getLineCount();
+        const safeLine = Math.min(savedPos.lineNumber, maxLine);
+        const safeCol = Math.min(savedPos.column, model.getLineMaxColumn(safeLine));
+        requestAnimationFrame(() => {
+          try { editor.setPosition({ lineNumber: safeLine, column: safeCol }); } catch { /* ignore */ }
+        });
+      }
+    } finally {
+      setTimeout(() => { isApplyingRemote.current = false; }, 30);
+    }
+  }, []);
+
+  useEffect(() => {
+    activeFilePathRef.current = activeFilePath;
+  }, [activeFilePath]);
+
+  useEffect(() => {
+    fileTreeRef.current = fileTree;
+  }, [fileTree]);
+
+  // Reconcile server tree-init / Yjs state with Monaco models after async Monaco mount (fixes F5 revert)
+  useEffect(() => {
+    if (!isMonacoReady) return;
+    Object.entries(fileTree).forEach(([fp, node]) => {
+      if (node && node.type === 'file' && typeof node.value === 'string') {
+        syncExternalValueToMonaco(fp, node.value);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMonacoReady, serverSyncTick, syncExternalValueToMonaco]);
+
+  // Close menus on outside click & handle top-level IDE keyboard shortcuts
   useEffect(() => {
     const handleOutsideClick = () => setActiveMenu(null);
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setActiveMenu(null);
+        setIsQuickOpenVisible(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setActiveMenu(null);
+        setIsQuickOpenVisible(true);
+        setTimeout(() => quickOpenInputRef.current?.focus(), 40);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setActiveMenu(null);
+        setIsPreviewOpen(prev => !prev);
+      }
+    };
     window.addEventListener('click', handleOutsideClick);
-    return () => window.removeEventListener('click', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('click', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   // ── Synchronize Live Preview Document ─────────────────────────────────────
   useEffect(() => {
     const timer = setTimeout(() => {
-      const doc = buildSrcDoc(fileTree, previewFilePath);
+      const doc = buildSrcDoc(fileTree, previewFilePath, previewStorageRef.current);
       setSrcDoc(doc);
     }, 280);
     return () => clearTimeout(timer);
@@ -911,8 +1113,9 @@ export default function EditorPage() {
 
     socket.on('connect', () => {
       setIsConnected(true);
-      socket.emit('join-room', { roomId, adminToken });
-      socket.emit('sync-tree-snapshot', roomId, fileTree);
+      const latestToken = localStorage.getItem(`collab_admin_token_${roomId}`) || adminToken;
+      socket.emit('join-room', { roomId, adminToken: latestToken });
+      socket.emit('sync-tree-snapshot', roomId, fileTreeRef.current);
     });
 
     socket.on('disconnect', () => setIsConnected(false));
@@ -944,6 +1147,8 @@ export default function EditorPage() {
             if (prev[fileName].value === newValue) return prev;
             return { ...prev, [fileName]: { ...prev[fileName], value: newValue } };
           });
+          setServerSyncTick(n => n + 1);
+          syncExternalValueToMonaco(fileName, newValue);
         }
       } catch (err) {
         console.error('sync-step-1 error:', err);
@@ -958,10 +1163,6 @@ export default function EditorPage() {
       const doc = yjsDocs.current.get(fileName);
       try {
         isApplyingRemote.current = true;
-        const editor = editorRef.current;
-        const isCurrentActive = fileName === activeFilePath;
-        const savedPos = (editor && isCurrentActive && editor.hasTextFocus()) ? editor.getPosition() : null;
-
         Y.applyUpdate(doc, new Uint8Array(update));
         const newValue = doc.getText('content').toString();
         setFileTree(prev => {
@@ -972,12 +1173,8 @@ export default function EditorPage() {
           if (prev[fileName].value === newValue) return prev;
           return { ...prev, [fileName]: { ...prev[fileName], value: newValue } };
         });
-
-        if (editor && savedPos && isCurrentActive) {
-          requestAnimationFrame(() => {
-            try { editor.setPosition(savedPos); } catch { /* ignore */ }
-          });
-        }
+        setServerSyncTick(n => n + 1);
+        syncExternalValueToMonaco(fileName, newValue);
       } catch (err) {
         console.error('sync-update error:', err);
       } finally {
@@ -986,19 +1183,32 @@ export default function EditorPage() {
     });
 
     socket.on('tree-init', (serverTree) => {
-      Object.entries(serverTree).forEach(([p, n]) => {
-        if (n.type === 'file') {
-          if (!yjsDocs.current.has(p)) {
-            const doc = new Y.Doc();
-            if (n.value) {
-              const yText = doc.getText('content');
-              if (yText.length === 0) doc.transact(() => { yText.insert(0, n.value); });
-            }
-            yjsDocs.current.set(p, doc);
+      isApplyingRemote.current = true;
+      try {
+        Object.entries(serverTree).forEach(([p, n]) => {
+          if (n.type === 'file' && !yjsDocs.current.has(p)) {
+            yjsDocs.current.set(p, new Y.Doc());
           }
-        }
-      });
-      setFileTree(prev => ({ ...prev, ...serverTree }));
+        });
+        setFileTree(prev => {
+          const next = { ...prev };
+          for (const [p, n] of Object.entries(serverTree)) {
+            if (n && n.type === 'file' && n.value === '' && prev[p]?.value && !yjsDocs.current.get(p)?.getText('content').length) {
+              continue;
+            }
+            next[p] = n;
+          }
+          return next;
+        });
+        setServerSyncTick(n => n + 1);
+        Object.entries(serverTree).forEach(([p, n]) => {
+          if (n && n.type === 'file' && typeof n.value === 'string' && n.value !== '') {
+            syncExternalValueToMonaco(p, n.value);
+          }
+        });
+      } finally {
+        setTimeout(() => { isApplyingRemote.current = false; }, 30);
+      }
     });
 
     socket.on('tree-change', ({ op, path, node, extraPaths }) => {
@@ -1030,7 +1240,7 @@ export default function EditorPage() {
       socket.disconnect();
       docs.forEach(doc => { try { doc.destroy(); } catch { /* ignore */ } });
     };
-  }, [roomId, addToast, activeFilePath]);
+  }, [roomId, addToast]);
 
   const activeSyncKey = activeFilePath;
 
@@ -1161,6 +1371,7 @@ export default function EditorPage() {
             value: change.content,
           };
         }
+        fileTreeRef.current = nextTree;
         return nextTree;
       });
 
@@ -1174,10 +1385,16 @@ export default function EditorPage() {
           doc = new Y.Doc();
           yjsDocs.current.set(filePath, doc);
         }
+        const beforeVector = Y.encodeStateVector(doc);
         applyTextDiff(doc.getText('content'), content);
+        const deltaUpdate = Y.encodeStateAsUpdate(doc, beforeVector);
+        syncExternalValueToMonaco(filePath, content);
 
         if (socketRef.current?.connected) {
-          socketRef.current.emit('tree-change', {
+          if (filePath !== activeFilePathRef.current && deltaUpdate.length > 0) {
+            socketRef.current.emit('sync-update', roomId, { fileName: filePath, update: Array.from(deltaUpdate) });
+          }
+          socketRef.current.emit('tree-change', roomId, {
             op: 'add',
             path: filePath,
             node: {
@@ -1188,6 +1405,7 @@ export default function EditorPage() {
             },
           });
         }
+        syncExternalValueToMonaco(filePath, content);
       }
 
       // 3. Open modified/created files in tabs
@@ -1281,6 +1499,27 @@ export default function EditorPage() {
         return;
       }
 
+      // Handle isolated preview localStorage persistence (room-scoped, without allow-same-origin)
+      if (data.type === 'collabcode-preview-storage') {
+        const nextStore = { ...(previewStorageRef.current || {}) };
+        if (data.action === 'clear') {
+          Object.keys(nextStore).forEach(k => delete nextStore[k]);
+        } else if (typeof data.key === 'string' && data.key && data.key !== '__proto__' && data.key !== 'constructor' && data.key !== 'prototype') {
+          if (data.action === 'remove') {
+            delete nextStore[data.key];
+          } else if (data.action === 'set' && typeof data.value === 'string') {
+            if (Object.keys(nextStore).length < 50 || Object.prototype.hasOwnProperty.call(nextStore, data.key)) {
+              nextStore[data.key] = data.value.slice(0, 4096);
+            }
+          }
+        }
+        previewStorageRef.current = nextStore;
+        try {
+          localStorage.setItem(previewStorageKey, JSON.stringify(nextStore));
+        } catch { /* ignore quota */ }
+        return;
+      }
+
       // Handle runtime test results with requestId validation
       if (data.type === 'collabcode-runtime-test-results') {
         const { requestId, results, consoleLogs, error } = data;
@@ -1304,7 +1543,7 @@ export default function EditorPage() {
 
     window.addEventListener('message', handleWindowMessage);
     return () => window.removeEventListener('message', handleWindowMessage);
-  }, []);
+  }, [previewStorageKey]);
 
   const handleRunRuntimeTests = useCallback(async (testCases) => {
     if (!isPreviewOpen) {
@@ -1391,6 +1630,164 @@ export default function EditorPage() {
 
   const activeLanguage = inferLanguage(activeFilePath);
 
+  const runEditorAction = useCallback((actionId, selectAll = false) => {
+    setWorkspaceMode('code');
+    setTimeout(() => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.focus();
+      if (selectAll) {
+        const model = editor.getModel();
+        if (model) editor.setSelection(model.getFullModelRange());
+        return;
+      }
+      editor.trigger('menu', actionId, null);
+    }, 40);
+  }, []);
+
+  const topMenus = {
+    File: [
+      {
+        label: 'New File...',
+        shortcut: 'File',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setIsSidebarCollapsed(false);
+          setActiveActivityTab('explorer');
+          setNewItem({ visible: true, parent: '', type: 'file', name: '' });
+        },
+      },
+      {
+        label: 'New Folder...',
+        shortcut: 'Folder',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setIsSidebarCollapsed(false);
+          setActiveActivityTab('explorer');
+          setNewItem({ visible: true, parent: '', type: 'folder', name: '' });
+        },
+      },
+      { separator: true },
+      {
+        label: 'Quick Open...',
+        shortcut: 'Ctrl+P',
+        onClick: () => {
+          setIsQuickOpenVisible(true);
+          setTimeout(() => quickOpenInputRef.current?.focus(), 40);
+        },
+      },
+      {
+        label: 'Copy Room ID',
+        shortcut: 'Copy',
+        onClick: async () => {
+          try { await navigator.clipboard.writeText(roomId); } catch { /* ignore */ }
+          setCopied(true);
+          addToast(`Copied Room ID: ${roomId}`, 'success');
+          setTimeout(() => setCopied(false), 2000);
+        },
+      },
+    ],
+    Edit: [
+      { label: 'Undo', shortcut: 'Ctrl+Z', onClick: () => runEditorAction('undo') },
+      { label: 'Redo', shortcut: 'Ctrl+Y', onClick: () => runEditorAction('redo') },
+      { separator: true },
+      { label: 'Find in File', shortcut: 'Ctrl+F', onClick: () => runEditorAction('actions.find') },
+      {
+        label: 'Find in Workspace',
+        shortcut: 'Search',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setIsSidebarCollapsed(false);
+          setActiveActivityTab('search');
+        },
+      },
+      { label: 'Toggle Comment', shortcut: 'Ctrl+/', onClick: () => runEditorAction('editor.action.commentLine') },
+    ],
+    Selection: [
+      { label: 'Select All', shortcut: 'Ctrl+A', onClick: () => runEditorAction(null, true) },
+      { label: 'Expand Line Selection', shortcut: 'Ctrl+L', onClick: () => runEditorAction('expandLineSelection') },
+      { label: 'Add Next Occurrence', shortcut: 'Ctrl+D', onClick: () => runEditorAction('editor.action.addSelectionToNextFindMatch') },
+      { separator: true },
+      { label: 'Format Document', shortcut: 'Shift+Alt+F', onClick: () => runEditorAction('editor.action.formatDocument') },
+    ],
+    View: [
+      {
+        label: 'File Explorer',
+        shortcut: 'Panel',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setActiveActivityTab('explorer');
+          setIsSidebarCollapsed(prev => activeActivityTab === 'explorer' ? !prev : false);
+        },
+      },
+      {
+        label: 'Workspace Search',
+        shortcut: 'Search',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setActiveActivityTab('search');
+          setIsSidebarCollapsed(false);
+        },
+      },
+      {
+        label: 'Collaborators',
+        shortcut: 'Users',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setActiveActivityTab('collab');
+          setIsSidebarCollapsed(false);
+        },
+      },
+      { separator: true },
+      {
+        label: 'Code Workspace',
+        shortcut: 'Editor',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setTimeout(() => editorRef.current?.layout(), 50);
+        },
+      },
+      {
+        label: 'AI Chat Workspace',
+        shortcut: 'AI',
+        onClick: () => {
+          setWorkspaceMode('ai');
+          setIsPreviewOpen(false);
+        },
+      },
+    ],
+    Preview: [
+      {
+        label: isPreviewOpen ? 'Close Live Preview' : 'Open Live Preview',
+        shortcut: 'Alt+P',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setIsPreviewOpen(prev => !prev);
+          setTimeout(() => editorRef.current?.layout(), 50);
+        },
+      },
+      {
+        label: 'Reload Preview',
+        shortcut: 'Refresh',
+        onClick: () => {
+          setWorkspaceMode('code');
+          setIsPreviewOpen(true);
+          setSrcDoc(buildSrcDoc(fileTreeRef.current, previewFilePath, previewStorageRef.current));
+          setPreviewKey(k => k + 1);
+        },
+      },
+      { separator: true },
+      {
+        label: 'Quick Open...',
+        shortcut: 'Ctrl+P',
+        onClick: () => {
+          setIsQuickOpenVisible(true);
+          setTimeout(() => quickOpenInputRef.current?.focus(), 40);
+        },
+      },
+    ],
+  };
+
   // ══════════════════════════════════════════════════════════════════════════
   // ── RENDER COLLABCODE FRONTEND WEB IDE ────────────────────────────────────
   // ══════════════════════════════════════════════════════════════════════════
@@ -1422,29 +1819,47 @@ export default function EditorPage() {
           </Link>
 
           {/* Menus (Desktop only) */}
-          <div className="cc-nav-menus">
-            {['File', 'Edit', 'Selection', 'View', 'Preview'].map(menu => (
-              <div key={menu} style={{ position: 'relative' }} onClick={e => e.stopPropagation()}>
-                <button
-                  className="cc-menu-btn"
-                  onClick={() => setActiveMenu(activeMenu === menu ? null : menu)}
-                >
-                  {menu}
-                </button>
-                {activeMenu === menu && (
-                  <div className="cc-menu-dropdown">
-                    <div className="cc-menu-item" onClick={() => { setActiveMenu(null); setIsQuickOpenVisible(true); }}>
-                      <span>Quick Open...</span> <span style={{ color: 'var(--cc-text-muted)' }}>Ctrl+P</span>
+          <nav className="cc-nav-menus" aria-label="Editor menus">
+            {Object.keys(topMenus).map(menu => {
+              const isOpen = activeMenu === menu;
+              return (
+                <div key={menu} className="cc-menu-anchor" onClick={e => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className={`cc-menu-btn ${isOpen ? 'active' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={isOpen}
+                    onClick={() => setActiveMenu(isOpen ? null : menu)}
+                  >
+                    {menu}
+                  </button>
+                  {isOpen && (
+                    <div className="cc-menu-dropdown" role="menu" aria-label={`${menu} menu`}>
+                      {topMenus[menu].map((item, idx) =>
+                        item.separator ? (
+                          <div key={`sep-${idx}`} className="cc-menu-sep" role="separator" />
+                        ) : (
+                          <button
+                            key={item.label}
+                            type="button"
+                            role="menuitem"
+                            className="cc-menu-item"
+                            onClick={() => {
+                              setActiveMenu(null);
+                              item.onClick();
+                            }}
+                          >
+                            <span className="cc-menu-label">{item.label}</span>
+                            {item.shortcut && <span className="cc-menu-shortcut">{item.shortcut}</span>}
+                          </button>
+                        )
+                      )}
                     </div>
-                    <div className="cc-menu-item" onClick={() => { setActiveMenu(null); setIsPreviewOpen(!isPreviewOpen); }}>
-                      <span>{isPreviewOpen ? 'Close Preview' : 'Open Live Preview'}</span>
-                      <span style={{ color: 'var(--cc-text-muted)' }}>Alt+P</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
         </div>
 
         {/* Center Quick Search Capsule (Desktop) */}
@@ -1825,13 +2240,28 @@ export default function EditorPage() {
                   path={activeFilePath}
                   height="100%"
                   language={activeLanguage}
-                  value={fileTree[activeFilePath]?.value ?? ''}
+                  defaultValue={fileTree[activeFilePath]?.value ?? ''}
                   onChange={handleEditorChange}
                   onMount={(editor, monaco) => {
                     editorRef.current = editor;
+                    monacoRef.current = monaco;
                     defineCollabCodeTheme(monaco);
+                    // Reconcile any tree-init / Yjs updates that arrived while Monaco was loading
+                    const currentTree = fileTreeRef.current || {};
+                    Object.entries(currentTree).forEach(([fp, node]) => {
+                      if (node && node.type === 'file' && typeof node.value === 'string') {
+                        syncExternalValueToMonaco(fp, node.value);
+                      }
+                    });
+                    setIsMonacoReady(true);
                     editor.onDidChangeCursorPosition(e => {
                       setCursorPosition({ line: e.position.lineNumber, column: e.position.column });
+                    });
+                    editor.onDidChangeModel(() => {
+                      requestAnimationFrame(() => {
+                        const pos = editor.getPosition();
+                        if (pos) setCursorPosition({ line: pos.lineNumber, column: pos.column });
+                      });
                     });
                   }}
                   theme="collabcode-dark"
@@ -1895,7 +2325,10 @@ export default function EditorPage() {
                     <div className="cc-preview-pane-actions">
                       <button
                         className="cc-tool-btn"
-                        onClick={() => setPreviewKey(k => k + 1)}
+                        onClick={() => {
+                          setSrcDoc(buildSrcDoc(fileTreeRef.current, previewFilePath, previewStorageRef.current));
+                          setPreviewKey(k => k + 1);
+                        }}
                         title="Reload Preview"
                       >
                         <RefreshCw size={12} />
