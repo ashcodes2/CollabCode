@@ -706,17 +706,59 @@ function executeProposeFileEdit(fileTree, args, roomId = null) {
 }
 
 /**
+ * Parse array arguments that an LLM may emit as a stringified JSON array.
+ */
+function parseJsonArrayArg(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string') return value;
+  let current = value.trim();
+  for (let i = 0; i < 2 && typeof current === 'string'; i++) {
+    try {
+      const parsed = JSON.parse(current);
+      if (Array.isArray(parsed)) return parsed;
+      current = parsed;
+    } catch {
+      break;
+    }
+  }
+  return value;
+}
+
+function normalizeStringArrayField(value) {
+  const parsed = parseJsonArrayArg(value);
+  if (Array.isArray(parsed)) return parsed;
+  if (typeof value === 'string' && value.trim()) {
+    return [value.trim()];
+  }
+  return [];
+}
+
+function normalizeTaskSteps(rawSteps) {
+  const parsed = parseJsonArrayArg(rawSteps);
+  if (!Array.isArray(parsed)) return parsed;
+  return parsed.map((step) => {
+    if (!step || typeof step !== 'object') return step;
+    return {
+      ...step,
+      targetFiles: normalizeStringArrayField(step.targetFiles),
+      dependencies: normalizeStringArrayField(step.dependencies),
+    };
+  });
+}
+
+/**
  * propose_file_changes: Propose changes across multiple files at once
  */
 function executeProposeFileChanges(fileTree, args, roomId = null) {
-  if (!Array.isArray(args.changes) || args.changes.length === 0) {
+  const changes = parseJsonArrayArg(args.changes);
+  if (!Array.isArray(changes) || changes.length === 0) {
     return { success: false, error: 'A non-empty "changes" array is required.' };
   }
 
   const { createProposal } = require('./proposalManager');
   const result = createProposal({
     roomId,
-    items: args.changes,
+    items: changes,
     fileTree: fileTree || {},
   });
 
@@ -813,10 +855,11 @@ function executeAnalyzeRuntimeTestFailure(fileTree, args) {
 function executeCreateTaskPlan(fileTree, args, roomId) {
   const { createExecutionPlan } = require('./taskExecutionEngine');
   try {
+    const normalizedSteps = normalizeTaskSteps(args.steps);
     const plan = createExecutionPlan({
       title: args.title,
       goal: args.goal,
-      steps: args.steps || [],
+      steps: Array.isArray(normalizedSteps) ? normalizedSteps : [],
       roomId,
     });
     return {

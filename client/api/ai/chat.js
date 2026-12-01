@@ -12,8 +12,40 @@ import { generateTestPlan, runProjectTests, analyzeRuntimeTestFailure } from './
 import { createExecutionPlan, updatePlanStep } from './taskExecutionEngine.js';
 
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+const PRIMARY_OPENROUTER_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
 const MAX_TOOL_ITERATIONS = 4;
+
+function getConfiguredProviders() {
+  const providers = [];
+  const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (openrouterKey) {
+    providers.push({
+      name: 'openrouter',
+      url: OPENROUTER_API_URL,
+      apiKey: openrouterKey,
+      model: (process.env.OPENROUTER_MODEL || PRIMARY_OPENROUTER_MODEL).trim(),
+      headers: {
+        'HTTP-Referer': (process.env.OPENROUTER_REFERER || 'https://collabcode-editor.vercel.app').trim(),
+        'X-Title': 'CollabCode AI',
+      },
+      timeoutMs: 35000,
+    });
+  }
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    providers.push({
+      name: 'groq',
+      url: GROQ_API_URL,
+      apiKey: groqKey,
+      model: (process.env.GROQ_MODEL || DEFAULT_MODEL).trim(),
+      headers: {},
+      timeoutMs: 35000,
+    });
+  }
+  return providers;
+}
 
 // ─── Security Rules ────────────────────────────────────────────────────────
 
@@ -623,12 +655,49 @@ function executeTool(name, args, fileTree, context = {}) {
     };
   }
 
+function parseJsonArrayArg(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string') return value;
+  let current = value.trim();
+  for (let i = 0; i < 2 && typeof current === 'string'; i++) {
+    try {
+      const parsed = JSON.parse(current);
+      if (Array.isArray(parsed)) return parsed;
+      current = parsed;
+    } catch {
+      break;
+    }
+  }
+  return value;
+}
+
+function normalizeStringArrayField(value) {
+  const parsed = parseJsonArrayArg(value);
+  if (Array.isArray(parsed)) return parsed;
+  if (typeof value === 'string' && value.trim()) return [value.trim()];
+  return [];
+}
+
+function normalizeTaskSteps(rawSteps) {
+  const parsed = parseJsonArrayArg(rawSteps);
+  if (!Array.isArray(parsed)) return parsed;
+  return parsed.map((step) => {
+    if (!step || typeof step !== 'object') return step;
+    return {
+      ...step,
+      targetFiles: normalizeStringArrayField(step.targetFiles),
+      dependencies: normalizeStringArrayField(step.dependencies),
+    };
+  });
+}
+
   if (name === 'create_task_plan') {
     try {
+      const normalizedSteps = normalizeTaskSteps(args.steps);
       const plan = createExecutionPlan({
         title: args.title,
         goal: args.goal,
-        steps: args.steps || [],
+        steps: Array.isArray(normalizedSteps) ? normalizedSteps : [],
       });
       return {
         success: true,
@@ -687,10 +756,11 @@ function executeTool(name, args, fileTree, context = {}) {
   }
 
   if (name === 'propose_file_changes') {
-    if (!Array.isArray(args.changes) || args.changes.length === 0) {
+    const changes = parseJsonArrayArg(args.changes);
+    if (!Array.isArray(changes) || changes.length === 0) {
       return { success: false, error: 'A non-empty "changes" array is required.' };
     }
-    const res = createProposalPayload(args.changes, fileTree);
+    const res = createProposalPayload(changes, fileTree);
     if (!res.success) return { success: false, error: res.error };
     const affected = res.proposal.changes.map(c => c.path).join(', ');
     return {
@@ -1097,8 +1167,18 @@ function tryDeterministicResponse({ lastUserText, hasProjectContext, fileTree, a
 
 // ─── Groq API Caller ──────────────────────────────────────────────────────
 
-async function callGroq(apiKey, model, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat' } = {}) {
-  const payload = { model, messages, temperature: 0.5, max_tokens: maxTokens };
+function shouldFallbackOnError(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.emptyResponse) return true;
+  const status = Number(err.status) || 0;
+  if ([401, 402, 403, 404, 408, 429].includes(status) || status >= 500) return true;
+  const msg = String(err.message || '');
+  return err.code === 'ENOTFOUND' || err.cause?.code === 'ENOTFOUND' || msg.includes('fetch failed');
+}
+
+async function callProvider(provider, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat' } = {}) {
+  const effectiveMaxTokens = provider.name === 'openrouter' ? Math.max(maxTokens, 2000) : maxTokens;
+  const payload = { model: provider.model, messages, temperature: 0.5, max_tokens: effectiveMaxTokens };
   if (Array.isArray(tools) && tools.length > 0) {
     payload.tools = tools;
     payload.tool_choice = toolChoice;
@@ -1109,19 +1189,24 @@ async function callGroq(apiKey, model, messages, { tools = null, toolChoice = 'a
   for (let attempt = 0; attempt <= 1; attempt++) {
     const startMs = Date.now();
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 35000);
+    const tid = setTimeout(() => controller.abort(), provider.timeoutMs || 35000);
+    console.log(`[AI Router Vercel] Active provider=${provider.name} model=${provider.model} purpose=${purpose}`);
     let resp;
     try {
-      resp = await fetch(GROQ_API_URL, {
+      resp = await fetch(provider.url, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        headers: {
+          'Authorization': `Bearer ${provider.apiKey}`,
+          'Content-Type': 'application/json',
+          ...(provider.headers || {}),
+        },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
     } catch (fetchErr) {
       recordGroqUsage({
         purpose: `${purpose}${attempt > 0 ? '_retry' : ''}`,
-        model,
+        model: provider.model,
         status: fetchErr.name === 'AbortError' ? 504 : 503,
         durationMs: Date.now() - startMs,
       });
@@ -1132,12 +1217,12 @@ async function callGroq(apiKey, model, messages, { tools = null, toolChoice = 'a
 
     if (!resp.ok) {
       const errBody = await resp.json().catch(() => ({}));
-      const errMsg = errBody.error?.message || `Groq API HTTP ${resp.status}`;
+      const errMsg = errBody.error?.message || `Provider ${provider.name} HTTP ${resp.status}`;
 
       // Rule 3: Never auto-retry HTTP 429 or quota errors
       if (resp.status === 429) {
-        recordGroqUsage({ purpose, model, status: 429, durationMs: Date.now() - startMs });
-        const err = new Error(errMsg || 'Groq API rate limit reached.');
+        recordGroqUsage({ purpose, model: provider.model, status: 429, durationMs: Date.now() - startMs });
+        const err = new Error(errMsg || 'AI rate limit reached.');
         err.status = 429;
         throw err;
       }
@@ -1148,29 +1233,69 @@ async function callGroq(apiKey, model, messages, { tools = null, toolChoice = 'a
         attempt === 0 &&
         (errMsg.includes('Failed to parse tool call arguments') || errBody.error?.code === 'tool_use_failed')
       ) {
-        recordGroqUsage({ purpose: `${purpose}_malformed_tool`, model, status: 400, durationMs: Date.now() - startMs });
+        recordGroqUsage({ purpose: `${purpose}_malformed_tool`, model: provider.model, status: 400, durationMs: Date.now() - startMs });
         toolParseRetried = true;
         payload.temperature = 0.2;
-        console.warn('[AI Chat Vercel] Groq malformed tool JSON detected, retrying once with temperature 0.2...');
+        console.warn(`[AI Chat Vercel] ${provider.name} malformed tool JSON detected, retrying once with temperature 0.2...`);
         continue;
       }
 
-      recordGroqUsage({ purpose, model, status: resp.status, durationMs: Date.now() - startMs });
+      recordGroqUsage({ purpose, model: provider.model, status: resp.status, durationMs: Date.now() - startMs });
       const err = new Error(errMsg);
       err.status = resp.status;
       throw err;
     }
 
     const data = await resp.json();
+    const choice = data?.choices?.[0];
+    const msg = choice?.message;
+    const hasToolCalls = Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0;
+    const hasText = Boolean(msg?.content && String(msg.content).trim());
+    if (!choice || (!hasToolCalls && !hasText && choice.finish_reason === 'length')) {
+      recordGroqUsage({
+        purpose,
+        model: data?.model || provider.model,
+        usage: data?.usage || null,
+        status: 502,
+        durationMs: Date.now() - startMs,
+      });
+      const emptyErr = new Error(`Provider ${provider.name} returned empty output.`);
+      emptyErr.status = 502;
+      emptyErr.emptyResponse = true;
+      throw emptyErr;
+    }
+
     data._recordedUsage = recordGroqUsage({
       purpose,
-      model: data?.model || model,
+      model: data?.model || provider.model,
       usage: data?.usage || null,
       status: 200,
       durationMs: Date.now() - startMs,
     });
     return data;
   }
+}
+
+async function callWithFallback(providers, startIndex, messages, options) {
+  let lastError = null;
+  for (let idx = startIndex; idx < providers.length; idx++) {
+    const provider = providers[idx];
+    try {
+      const data = await callProvider(provider, messages, options);
+      return { data, providerIndex: idx, fallbackUsed: idx > startIndex };
+    } catch (err) {
+      lastError = err;
+      if (idx + 1 < providers.length && shouldFallbackOnError(err)) {
+        const nextProvider = providers[idx + 1];
+        console.warn(
+          `[AI Fallback Vercel] Provider ${provider.name} (${provider.model}) failed (status=${err.status || err.name || 'ERR'}, reason="${err.message}"). Switching to ${nextProvider.name} (${nextProvider.model}).`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────
@@ -1190,7 +1315,8 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Messages array is required.' });
     }
 
-    const model = (process.env.GROQ_MODEL || DEFAULT_MODEL).trim();
+    const providers = getConfiguredProviders();
+    const model = providers[0]?.model || DEFAULT_MODEL;
     const fileTree = (clientFileTree && typeof clientFileTree === 'object' && Object.keys(clientFileTree).length > 0)
       ? clientFileTree
       : null;
@@ -1234,9 +1360,8 @@ export default async function handler(req, res) {
       });
     }
 
-    const apiKey = (process.env.GROQ_API_KEY || '').trim();
-    if (!apiKey) {
-      return res.status(500).json({ error: 'GROQ_API_KEY is not configured on the server.' });
+    if (providers.length === 0) {
+      return res.status(500).json({ error: 'CollabCode AI is not configured on the server.' });
     }
 
     const explicitRegenerate = /\b(regenerate|redo|re-run|rerun|retry|again|force)\b/i.test(lastUserText);
@@ -1306,6 +1431,7 @@ export default async function handler(req, res) {
       let planCreatedThisTurn = false;
       let finalContent = null;
       let lastData = null;
+      let activeProviderIndex = 0;
       const requestUsage = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       const maxIters = Math.min(MAX_TOOL_ITERATIONS, 4);
       const reqMaxTokens = !toolsEnabled ? 900 : (activeTaskPlan ? 1600 : 1300);
@@ -1319,12 +1445,14 @@ export default async function handler(req, res) {
           ? (activeTaskPlan ? 'agent_plan_step' : (toolsEnabled ? 'agent_chat' : 'general_chat'))
           : `agent_tool_turn_${i + 1}`;
 
-        const data = await callGroq(apiKey, model, conversationMessages, {
+        const fallbackResult = await callWithFallback(providers, activeProviderIndex, conversationMessages, {
           tools: toolsEnabled ? selectedTools : null,
           toolChoice: 'auto',
           maxTokens: reqMaxTokens,
           purpose,
         });
+        activeProviderIndex = fallbackResult.providerIndex;
+        const data = fallbackResult.data;
         lastData = data;
         if (data._recordedUsage) {
           requestUsage.calls += 1;
@@ -1335,7 +1463,7 @@ export default async function handler(req, res) {
 
         const choice = data.choices?.[0];
         if (!choice) {
-          const err = new Error('No response from Groq API.');
+          const err = new Error('No response from AI service.');
           err.status = 502;
           throw err;
         }
@@ -1490,7 +1618,7 @@ export default async function handler(req, res) {
       return {
         success: true,
         message: { role: 'assistant', content: finalContent },
-        model: lastData?.model || model,
+        model: 'CollabCode AI',
         toolCalls: toolCallsLog.length > 0 ? toolCallsLog : undefined,
         proposal: activeProposal || undefined,
         testPlan: activeTestPlan || undefined,
@@ -1524,11 +1652,11 @@ export default async function handler(req, res) {
 
     console.error('[AI Chat Vercel] Error:', error.message);
 
-    if (error.status === 401) return res.status(401).json({ error: 'Invalid Groq API key.' });
-    if (error.status === 404) return res.status(404).json({ error: 'Groq model not found.' });
-    if (error.status === 429) return res.status(429).json({ error: error.message || 'Rate limit exceeded. Please wait.' });
-    if (error.status >= 500) return res.status(502).json({ error: error.message || 'Groq service error. Try again.' });
+    if (error.status === 401) return res.status(401).json({ error: 'Authentication failure: Invalid AI service credentials.' });
+    if (error.status === 404) return res.status(404).json({ error: 'CollabCode AI model is currently unavailable.' });
+    if (error.status === 429) return res.status(429).json({ error: 'Rate limit exceeded: CollabCode AI is temporarily busy. Please wait.' });
+    if (error.status >= 500) return res.status(502).json({ error: 'CollabCode AI service error. Please try again.' });
 
-    return res.status(500).json({ error: error.message || 'Internal error.' });
+    return res.status(500).json({ error: 'An internal error occurred while communicating with CollabCode AI.' });
   }
 }

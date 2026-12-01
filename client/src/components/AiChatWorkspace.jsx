@@ -1221,7 +1221,7 @@ export const DEFAULT_AI_MESSAGES = [
   {
     id: 'welcome-1',
     role: 'assistant',
-    content: `Hello! I'm **CollabCode AI**, your programming assistant powered by **Groq**.\n\nI can help you:\n- Write and debug **HTML, CSS, and JavaScript**\n- Explain complex programming concepts\n- Generate responsive UI components\n- Optimize algorithms and review code\n\nWhat are you working on today?`,
+    content: `Hello! I'm **CollabCode AI**, your intelligent programming assistant.\n\nI can help you:\n- Write and debug **HTML, CSS, and JavaScript**\n- Explain complex programming concepts\n- Generate responsive UI components\n- Optimize algorithms and review code\n\nWhat are you working on today?`,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   },
 ];
@@ -1385,7 +1385,7 @@ export default function AiChatWorkspace({
     { title: 'Responsive Navbar', prompt: 'Write an HTML and CSS responsive navigation bar with a mobile hamburger menu.' },
   ];
 
-  // ── Send Message to Backend Groq Service ──────────────────────────────────
+  // ── Send Message to CollabCode AI Service ──────────────────────────────────
   const handleSendMessage = async (textToSend, isRetry = false, taskPlanOverride = null) => {
     if (isSubmittingRef.current || isLoading) return;
 
@@ -1496,11 +1496,11 @@ export default function AiChatWorkspace({
             let descriptiveError = errorData.error;
 
             if (!descriptiveError) {
-              if (status === 401) descriptiveError = 'Authentication failure: Invalid Groq API key in server configuration.';
-              else if (status === 404) descriptiveError = 'Model error: The specified Groq model was not found.';
-              else if (status === 429) descriptiveError = 'Rate limit exceeded: Too many requests to Groq. Please wait a moment before trying again.';
-              else if (status === 502 || status === 503) descriptiveError = 'Groq service error: AI service is currently unavailable.';
-              else if (status === 504) descriptiveError = 'Network timeout: Request to Groq API timed out.';
+              if (status === 401) descriptiveError = 'Authentication failure: Invalid AI service configuration on server.';
+              else if (status === 404) descriptiveError = 'CollabCode AI service is currently unavailable.';
+              else if (status === 429) descriptiveError = 'Rate limit exceeded: Too many requests. Please wait a moment before trying again.';
+              else if (status === 502 || status === 503) descriptiveError = 'CollabCode AI service is currently unavailable.';
+              else if (status === 504) descriptiveError = 'Network timeout: Request to CollabCode AI timed out.';
               else descriptiveError = `Server returned HTTP ${status}: ${attemptRes.statusText}`;
             }
 
@@ -1557,7 +1557,7 @@ export default function AiChatWorkspace({
         return [...synced, assistantMessage];
       });
     } catch (err) {
-      console.error('Groq AI Chat Error:', err);
+      console.error('CollabCode AI Chat Error:', err);
 
       let userFriendlyError = err.message;
       if (err.name === 'AbortError') {
@@ -1729,7 +1729,7 @@ export default function AiChatWorkspace({
             </div>
             <div>
               <div className="cc-ai-name">CollabCode AI</div>
-              <div className="cc-ai-sub">Groq &bull; openai/gpt-oss-120b</div>
+              <div className="cc-ai-sub">CollabCode AI Assistant</div>
             </div>
           </div>
         </div>

@@ -2105,7 +2105,7 @@ export default function EditorPage() {
             onClick={() => {
               setWorkspaceMode(prev => prev === 'ai' ? 'code' : 'ai');
             }}
-            title="CollabCode AI Coding Chatbot (Groq LLM)"
+            title="CollabCode AI Coding Assistant"
           >
             <Sparkles size={18} />
           </button>

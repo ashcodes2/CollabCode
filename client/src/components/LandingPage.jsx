@@ -43,8 +43,8 @@ const FEATURES = [
   },
   {
     icon: <Sparkles size={18} />,
-    title: 'Groq-Powered AI Assistant',
-    desc: 'Built-in conversational coding chatbot powered by Groq LLM (openai/gpt-oss-120b) with syntax highlighting, Markdown formatting, and copy code actions.',
+    title: 'CollabCode AI Assistant',
+    desc: 'Built-in conversational coding assistant with syntax highlighting, Markdown formatting, and copy code actions.',
   },
   {
     icon: <Users size={18} />,
@@ -58,7 +58,7 @@ const TECH_STACK = [
   { name: 'Yjs',            role: 'CRDT real-time sync engine',        dot: '#8B5CF6' },
   { name: 'Monaco Editor',  role: 'Professional code editor surface',  dot: '#3B82F6' },
   { name: 'Socket.io',      role: 'Bidirectional WebSocket channel',   dot: '#10B981' },
-  { name: 'Groq Cloud',     role: 'High-speed LLM AI inference',       dot: '#F55036' },
+  { name: 'CollabCode AI',  role: 'Intelligent AI coding assistant',   dot: '#F55036' },
   { name: 'Node.js',        role: 'Server runtime environment',        dot: '#68A063' },
   { name: 'Express',        role: 'HTTP API & proxy server',           dot: '#E2E2E2' },
   { name: 'Vite',           role: 'Fast client build tooling',         dot: '#646CFF' },
@@ -72,7 +72,7 @@ const STEPS = [
   { num: '01', title: 'Create a room', desc: 'A unique room ID is generated instantly. You become room admin with full edit access and optional password protection.' },
   { num: '02', title: 'Share the ID', desc: 'Share your room ID with teammates. They connect via WebSocket and immediately receive the live collaborative document state.' },
   { num: '03', title: 'Code together in real time', desc: 'Every keystroke in HTML, CSS, or JavaScript is synchronized across peers using Yjs CRDT conflict resolution.' },
-  { num: '04', title: 'Live preview & AI assist', desc: 'Inspect your web app in the live in-IDE preview and consult the built-in Groq AI chatbot for guidance and debugging.' },
+  { num: '04', title: 'Live preview & AI assist', desc: 'Inspect your web app in the live in-IDE preview and consult CollabCode AI for guidance and debugging.' },
 ];
 
 // ── CollabDemo (preserved) ────────────────────────────────────────────────────
@@ -271,7 +271,7 @@ export default function LandingPage() {
     if (metaDesc) {
       metaDesc.setAttribute(
         'content',
-        'CollabCode is a browser-based collaborative frontend IDE powered by Yjs CRDT real-time sync, Monaco editor, in-IDE live web preview, and Groq-powered AI coding assistant.'
+        'CollabCode is a browser-based collaborative frontend IDE powered by Yjs CRDT real-time sync, Monaco editor, in-IDE live web preview, and CollabCode AI coding assistant.'
       );
     }
   }, []);
@@ -383,7 +383,7 @@ export default function LandingPage() {
             className="lp-subtitle"
           >
             Real-time collaborative frontend IDE powered by Yjs CRDT synchronization,
-            in-IDE live web preview, integrated Monaco editor, and Groq-powered AI coding assistant.
+            in-IDE live web preview, integrated Monaco editor, and CollabCode AI coding assistant.
           </motion.p>
 
           <motion.div
@@ -395,7 +395,7 @@ export default function LandingPage() {
             {[
               { icon: <Zap size={11} />,      label: 'Yjs CRDT sync'       },
               { icon: <Globe size={11} />,    label: 'Live web preview'    },
-              { icon: <Sparkles size={11} />, label: 'Groq AI assistant'   },
+              { icon: <Sparkles size={11} />, label: 'CollabCode AI'   },
               { icon: <Shield size={11} />,   label: 'Role-based access'   },
             ].map(c => (
               <div key={c.label} className="lp-chip">
@@ -659,7 +659,7 @@ export default function LandingPage() {
           <div className="lp-section-eyebrow">How it works</div>
           <h2 className="lp-section-title">Architecture overview</h2>
           <p className="lp-section-subtitle">
-            A lightweight WebSocket architecture with CRDT synchronization and Groq AI acceleration.
+            A lightweight WebSocket architecture with CRDT synchronization and CollabCode AI acceleration.
           </p>
         </div>
 
@@ -715,8 +715,8 @@ export default function LandingPage() {
             <div className="lp-arch-node-icon" style={{ color: '#F55036' }}>
               <Sparkles size={20} />
             </div>
-            <div className="lp-arch-node-label">Groq Cloud AI</div>
-            <div className="lp-arch-node-sub">openai/gpt-oss-120b<br/>Instant coding chat</div>
+            <div className="lp-arch-node-label">CollabCode AI</div>
+            <div className="lp-arch-node-sub">Intelligent coding<br/>assistant &amp; agent</div>
           </motion.div>
         </div>
 
