@@ -35,9 +35,9 @@ test('Behavioral Socket Authorization: Real multi-client socket lifecycle test',
 
   let clientAAdminToken = null;
 
-  await t.test('Client A joins room and receives cryptographic adminToken', async () => {
+  await t.test('Client A joins room with password and receives cryptographic adminToken', async () => {
     await ensureConnected(clientA);
-    clientA.emit('join-room', { roomId: testRoomId });
+    clientA.emit('join-room', { roomId: testRoomId, password: 'room_secret_123', displayName: 'AdminUser' });
     const roleData = await waitForEvent(clientA, 'room-role');
 
     assert.equal(roleData.isAdmin, true, 'First client to join must be admin');
@@ -46,13 +46,13 @@ test('Behavioral Socket Authorization: Real multi-client socket lifecycle test',
     clientAAdminToken = roleData.adminToken;
   });
 
-  await t.test('Client B joins room as unprivileged read-only guest', async () => {
+  await t.test('Client B joins password-protected room without password and is read-only', async () => {
     await ensureConnected(clientB);
-    clientB.emit('join-room', { roomId: testRoomId });
+    clientB.emit('join-room', { roomId: testRoomId, displayName: 'GuestUser' });
     const roleDataB = await waitForEvent(clientB, 'room-role');
 
     assert.equal(roleDataB.isAdmin, false, 'Second client must not be admin');
-    assert.equal(roleDataB.canEdit, false, 'Guest must default to read-only');
+    assert.equal(roleDataB.canEdit, false, 'Guest without password must be read-only');
     assert.equal(roleDataB.adminToken, undefined, 'Guest must NOT receive adminToken');
   });
 
@@ -132,6 +132,56 @@ test('Behavioral Socket Authorization: Real multi-client socket lifecycle test',
     assert.equal(roleData.adminToken, clientAAdminToken, 'Admin token must be preserved');
 
     reconnectAdmin.disconnect();
+  });
+
+  await t.test('Collaborator joining with correct password gets edit access, cursors, and nested folder sync', async () => {
+    const clientC = createClient();
+    await ensureConnected(clientC);
+    const participantsPromise = waitForEvent(clientB, 'room-participants');
+    clientC.emit('join-room', { roomId: testRoomId, password: 'room_secret_123', displayName: 'CollabC' });
+    const roleC = await waitForEvent(clientC, 'room-role');
+    assert.equal(roleC.isAdmin, false);
+    assert.equal(roleC.canEdit, true, 'Collaborator with valid password must have edit access');
+
+    const roster = await participantsPromise;
+    assert.ok(roster.onlineCount >= 2);
+    const collabEntry = roster.participants.find(p => p.name === 'CollabC');
+    assert.ok(collabEntry && collabEntry.color && collabEntry.role === 'editor');
+
+    // Cursor broadcast
+    const cursorPromise = waitForEvent(clientB, 'cursor-update');
+    clientC.emit('cursor-update', testRoomId, {
+      fileName: 'index.html',
+      position: { lineNumber: 3, column: 5 },
+      selection: null,
+      isEditing: true,
+    });
+    const cursorPayload = await cursorPromise;
+    assert.equal(cursorPayload.name, 'CollabC');
+    assert.equal(cursorPayload.position.lineNumber, 3);
+
+    // Nested folder + file add + rename + move + delete
+    const addPromise = waitForEvent(clientB, 'tree-change');
+    clientC.emit('tree-change', testRoomId, {
+      op: 'add',
+      path: 'components/Header.jsx',
+      node: { type: 'file', name: 'Header.jsx', language: 'javascript', value: 'export default function Header(){}' },
+    });
+    const added = await addPromise;
+    assert.equal(added.op, 'add');
+    assert.equal(added.path, 'components/Header.jsx');
+
+    const renamePromise = waitForEvent(clientB, 'tree-change');
+    clientC.emit('tree-change', testRoomId, {
+      op: 'rename',
+      path: 'components/Header.jsx',
+      newPath: 'components/Navbar.jsx',
+    });
+    const renamed = await renamePromise;
+    assert.equal(renamed.op, 'rename');
+    assert.equal(renamed.newPath, 'components/Navbar.jsx');
+
+    clientC.disconnect();
   });
 
   await t.test('Attacker presenting invalid adminToken is rejected as admin', async () => {

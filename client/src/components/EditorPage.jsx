@@ -1,15 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import MonacoEditor from '@monaco-editor/react';
 import { emmetHTML, emmetCSS, emmetJSX } from 'emmet-monaco-es';
 import {
   Code2, Globe, RefreshCw, Copy, Check,
   FileCode, FileText, Braces, FileCog, Trash2,
   ChevronDown, ChevronRight, FolderOpen, Folder,
-  FilePlus, FolderPlus,
+  FilePlus, FolderPlus, Pencil, FolderInput,
   Search, Files,
   X, Users, Radio, Settings, Sparkles,
-  Menu, ArrowLeft
+  Menu, ArrowLeft, Shield, UserMinus, UserCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import * as Y from 'yjs';
@@ -662,6 +662,20 @@ function getChildren(tree, prefix) {
     });
 }
 
+function ensureParentFolders(tree, targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return tree;
+  const parts = targetPath.split('/').filter(Boolean);
+  let next = tree;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const folderPath = parts.slice(0, i + 1).join('/');
+    if (!next[folderPath]) {
+      if (next === tree) next = { ...tree };
+      next[folderPath] = { type: 'folder', name: parts[i], language: 'plaintext', value: '' };
+    }
+  }
+  return next;
+}
+
 // ── Distinctive CollabCode Monaco Dark Theme ─────────────────────────────────
 let emmetInitialized = false;
 function defineCollabCodeTheme(monaco) {
@@ -743,10 +757,12 @@ function FileIcon({ name, size = 13 }) {
 function TreeNode({
   path, node, tree, level = 0, activeFilePath,
   onFileClick, onDelete, expandedFolders, toggleFolder,
-  onAddFile, onAddFolder
+  onAddFile, onAddFolder, canEdit = true,
+  renamingItem, setRenamingItem, onRenameCommit, onMoveStart
 }) {
   const [hovered, setHovered] = useState(false);
   const indent = level * 14;
+  const isRenaming = renamingItem?.path === path;
 
   if (node.type === 'folder') {
     const isOpen = expandedFolders.has(path);
@@ -754,7 +770,7 @@ function TreeNode({
     return (
       <div key={path}>
         <div
-          onClick={() => toggleFolder(path)}
+          onClick={() => !isRenaming && toggleFolder(path)}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
           style={{
@@ -773,13 +789,31 @@ function TreeNode({
           {isOpen
             ? <FolderOpen size={14} color="#818cf8" />
             : <Folder size={14} color="#818cf8" />}
-          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {node.name}
-          </span>
-          {hovered && (
+          {isRenaming ? (
+            <input
+              value={renamingItem.value}
+              onClick={e => e.stopPropagation()}
+              onChange={e => setRenamingItem(p => ({ ...p, value: e.target.value }))}
+              onKeyDown={e => {
+                if (e.key === 'Enter') onRenameCommit(path, renamingItem.value);
+                if (e.key === 'Escape') setRenamingItem(null);
+              }}
+              onBlur={() => setRenamingItem(null)}
+              className="new-item-input-light"
+              style={{ flex: 1, fontSize: 12, padding: '1px 4px' }}
+              autoFocus
+            />
+          ) : (
+            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {node.name}
+            </span>
+          )}
+          {hovered && canEdit && !isRenaming && (
             <div style={{ display: 'flex', gap: 2 }} onClick={e => e.stopPropagation()}>
               <button onClick={() => onAddFile(path)} title="New File" style={treeBtnStyle}><FilePlus size={12} /></button>
               <button onClick={() => onAddFolder(path)} title="New Folder" style={treeBtnStyle}><FolderPlus size={12} /></button>
+              <button onClick={() => setRenamingItem({ path, value: node.name })} title="Rename" style={treeBtnStyle}><Pencil size={11} /></button>
+              <button onClick={() => onMoveStart(path)} title="Move" style={treeBtnStyle}><FolderInput size={11} /></button>
               <button onClick={() => onDelete(path)} title="Delete" style={treeBtnStyle}><Trash2 size={12} /></button>
             </div>
           )}
@@ -798,6 +832,11 @@ function TreeNode({
             toggleFolder={toggleFolder}
             onAddFile={onAddFile}
             onAddFolder={onAddFolder}
+            canEdit={canEdit}
+            renamingItem={renamingItem}
+            setRenamingItem={setRenamingItem}
+            onRenameCommit={onRenameCommit}
+            onMoveStart={onMoveStart}
           />
         ))}
       </div>
@@ -808,7 +847,7 @@ function TreeNode({
 
   return (
     <div
-      onClick={() => onFileClick(path)}
+      onClick={() => !isRenaming && onFileClick(path)}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{
@@ -823,13 +862,31 @@ function TreeNode({
       }}
     >
       <FileIcon name={node.name} />
-      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isActive ? 600 : 400 }}>
-        {node.name}
-      </span>
-      {hovered && (
-        <button onClick={e => { e.stopPropagation(); onDelete(path); }} title="Delete" style={treeBtnStyle}>
-          <Trash2 size={11} />
-        </button>
+      {isRenaming ? (
+        <input
+          value={renamingItem.value}
+          onClick={e => e.stopPropagation()}
+          onChange={e => setRenamingItem(p => ({ ...p, value: e.target.value }))}
+          onKeyDown={e => {
+            if (e.key === 'Enter') onRenameCommit(path, renamingItem.value);
+            if (e.key === 'Escape') setRenamingItem(null);
+          }}
+          onBlur={() => setRenamingItem(null)}
+          className="new-item-input-light"
+          style={{ flex: 1, fontSize: 12, padding: '1px 4px' }}
+          autoFocus
+        />
+      ) : (
+        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isActive ? 600 : 400 }}>
+          {node.name}
+        </span>
+      )}
+      {hovered && canEdit && !isRenaming && (
+        <div style={{ display: 'flex', gap: 2 }} onClick={e => e.stopPropagation()}>
+          <button onClick={() => setRenamingItem({ path, value: node.name })} title="Rename" style={treeBtnStyle}><Pencil size={11} /></button>
+          <button onClick={() => onMoveStart(path)} title="Move" style={treeBtnStyle}><FolderInput size={11} /></button>
+          <button onClick={() => onDelete(path)} title="Delete" style={treeBtnStyle}><Trash2 size={11} /></button>
+        </div>
       )}
     </div>
   );
@@ -876,6 +933,7 @@ function resolveSocketEndpoint() {
 // ── Main CollabCode Frontend Web IDE Component ────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
 export default function EditorPage() {
+  const navigate = useNavigate();
   // ── Room & Auth States (PRESERVED) ────────────────────────────────────────
   const [roomId] = useState(() => {
     const u = new URLSearchParams(window.location.search);
@@ -896,6 +954,22 @@ export default function EditorPage() {
     return false;
   });
   const [isAdmin, setIsAdmin] = useState(false);
+  const [displayName, setDisplayName] = useState(() => (
+    sessionStorage.getItem(`collab_display_name_${roomId}`) ||
+    localStorage.getItem('collab_default_name') ||
+    ''
+  ));
+  const [showNamePrompt, setShowNamePrompt] = useState(() => (
+    !sessionStorage.getItem(`collab_display_name_${roomId}`)
+  ));
+  const [nameInputDraft, setNameInputDraft] = useState(() => (
+    localStorage.getItem('collab_default_name') || ''
+  ));
+  const [participants, setParticipants] = useState([]);
+  const [onlineCount, setOnlineCount] = useState(1);
+  const [attributions, setAttributions] = useState([]);
+  const [renamingItem, setRenamingItem] = useState(null);
+  const [movingItem, setMovingItem] = useState(null);
   const [incomingRequests, setIncomingRequests] = useState([]);
   const [toasts, setToasts] = useState([]);
 
@@ -1013,6 +1087,114 @@ export default function EditorPage() {
   const [runtimeConsoleLogs, setRuntimeConsoleLogs] = useState([]);
   const [isMonacoReady, setIsMonacoReady] = useState(false);
   const [serverSyncTick, setServerSyncTick] = useState(0);
+  const remoteCursorsRef = useRef(new Map());
+  const cursorDecorationsRef = useRef(null);
+  const cursorWidgetsRef = useRef(new Map());
+  const cursorStyleElRef = useRef(null);
+  const cursorEmitTimerRef = useRef(null);
+  const editingStopTimerRef = useRef(null);
+
+  const renderRemoteCursors = useCallback(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+
+    const currentFile = activeFilePathRef.current;
+    // Remove previous cursor widgets
+    cursorWidgetsRef.current.forEach((widget) => {
+      try { editor.removeContentWidget(widget); } catch { /* ignore */ }
+    });
+    cursorWidgetsRef.current.clear();
+
+    const decorations = [];
+    let cssRules = '';
+
+    remoteCursorsRef.current.forEach((peer, sid) => {
+      if (!peer || peer.fileName !== currentFile || !peer.position) return;
+      const safeId = String(sid).replace(/[^a-zA-Z0-9_-]/g, '');
+      const color = peer.color || '#818cf8';
+      cssRules += `
+        .cc-rc-${safeId} { border-left: 2px solid ${color} !important; margin-left: -1px; }
+        .cc-rs-${safeId} { background: ${color}33 !important; }
+      `;
+
+      const line = Math.max(1, Number(peer.position.lineNumber) || 1);
+      const col = Math.max(1, Number(peer.position.column) || 1);
+      decorations.push({
+        range: new monaco.Range(line, col, line, col),
+        options: {
+          className: `cc-rc-${safeId}`,
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        },
+      });
+
+      if (peer.selection) {
+        const { startLineNumber, startColumn, endLineNumber, endColumn } = peer.selection;
+        if (startLineNumber !== endLineNumber || startColumn !== endColumn) {
+          decorations.push({
+            range: new monaco.Range(startLineNumber, startColumn, endLineNumber, endColumn),
+            options: { className: `cc-rs-${safeId}` },
+          });
+        }
+      }
+
+      const domNode = document.createElement('div');
+      domNode.className = 'cc-remote-cursor-label';
+      domNode.style.background = color;
+      domNode.textContent = peer.name || 'Peer';
+      const widget = {
+        getId: () => `cc.cursor.widget.${safeId}`,
+        getDomNode: () => domNode,
+        getPosition: () => ({
+          position: { lineNumber: line, column: col },
+          preference: [
+            monaco.editor.ContentWidgetPositionPreference.ABOVE,
+            monaco.editor.ContentWidgetPositionPreference.BELOW,
+          ],
+        }),
+      };
+      cursorWidgetsRef.current.set(sid, widget);
+      try { editor.addContentWidget(widget); } catch { /* ignore */ }
+    });
+
+    if (!cursorStyleElRef.current) {
+      const styleEl = document.createElement('style');
+      styleEl.setAttribute('data-collabcode-cursors', 'true');
+      document.head.appendChild(styleEl);
+      cursorStyleElRef.current = styleEl;
+    }
+    cursorStyleElRef.current.textContent = cssRules;
+
+    if (!cursorDecorationsRef.current) {
+      cursorDecorationsRef.current = editor.createDecorationsCollection(decorations);
+    } else {
+      cursorDecorationsRef.current.set(decorations);
+    }
+  }, []);
+
+  const emitCursorUpdate = useCallback((editor, isEditingNow = false) => {
+    if (!socketRef.current?.connected || !editor) return;
+    const pos = editor.getPosition();
+    const sel = editor.getSelection();
+    if (!pos) return;
+    if (cursorEmitTimerRef.current) return;
+    cursorEmitTimerRef.current = setTimeout(() => {
+      cursorEmitTimerRef.current = null;
+      socketRef.current?.emit('cursor-update', roomId, {
+        fileName: activeFilePathRef.current,
+        position: { lineNumber: pos.lineNumber, column: pos.column },
+        selection: sel
+          ? {
+              startLineNumber: sel.startLineNumber,
+              startColumn: sel.startColumn,
+              endLineNumber: sel.endLineNumber,
+              endColumn: sel.endColumn,
+            }
+          : null,
+        isEditing: isEditingNow,
+      });
+    }, 50);
+  }, [roomId]);
 
   const syncExternalValueToMonaco = useCallback((filePath, newValue) => {
     const monaco = monacoRef.current;
@@ -1177,7 +1359,15 @@ export default function EditorPage() {
       setIsConnected(true);
       const isForcedReadOnly = new URLSearchParams(window.location.search).get('readonly') === '1';
       const latestToken = isForcedReadOnly ? null : (localStorage.getItem(`collab_admin_token_${roomId}`) || adminToken);
-      socket.emit('join-room', { roomId, adminToken: latestToken });
+      const storedPass = isForcedReadOnly ? null : (sessionStorage.getItem(`collab_room_pass_${roomId}`) || localStorage.getItem(`room_pass_${roomId}`) || null);
+      const currentName = (sessionStorage.getItem(`collab_display_name_${roomId}`) || localStorage.getItem('collab_default_name') || '').trim();
+      socket.emit('join-room', {
+        roomId,
+        adminToken: latestToken,
+        password: storedPass,
+        displayName: currentName || undefined,
+        readOnly: isForcedReadOnly,
+      });
       if (!isForcedReadOnly) {
         socket.emit('sync-tree-snapshot', roomId, fileTreeRef.current);
       }
@@ -1186,7 +1376,7 @@ export default function EditorPage() {
     socket.on('disconnect', () => setIsConnected(false));
     socket.on('connect_error', () => setIsConnected(false));
 
-    socket.on('room-role', ({ isAdmin: f, canEdit: ce, adminToken: returnedToken }) => {
+    socket.on('room-role', ({ isAdmin: f, canEdit: ce, wrongPassword, adminToken: returnedToken }) => {
       const isForcedReadOnly = new URLSearchParams(window.location.search).get('readonly') === '1';
       if (isForcedReadOnly) {
         setIsAdmin(false);
@@ -1200,6 +1390,43 @@ export default function EditorPage() {
       if (returnedToken) localStorage.setItem(`collab_admin_token_${roomId}`, returnedToken);
       if (isAllowed) sessionStorage.setItem(`can_edit_${roomId}`, 'true');
       else sessionStorage.removeItem(`can_edit_${roomId}`);
+      if (wrongPassword) {
+        addToast('Incorrect room password — joined in read-only mode.', 'error');
+      }
+    });
+
+    socket.on('room-participants', ({ participants: list, onlineCount: count, attributions: attrs }) => {
+      if (Array.isArray(list)) {
+        setParticipants(list);
+        const onlineIds = new Set(list.filter(p => p.online).map(p => p.socketId));
+        let removedAny = false;
+        remoteCursorsRef.current.forEach((_, sid) => {
+          if (!onlineIds.has(sid)) {
+            remoteCursorsRef.current.delete(sid);
+            removedAny = true;
+          }
+        });
+        if (removedAny) renderRemoteCursors();
+      }
+      if (typeof count === 'number') setOnlineCount(count);
+      if (Array.isArray(attrs)) setAttributions(attrs);
+    });
+
+    socket.on('code-attribution', (attr) => {
+      if (!attr) return;
+      setAttributions(prev => [attr, ...prev.filter(a => a.id !== attr.id)].slice(0, 20));
+    });
+
+    socket.on('cursor-update', (payload) => {
+      if (!payload?.socketId) return;
+      remoteCursorsRef.current.set(payload.socketId, payload);
+      renderRemoteCursors();
+    });
+
+    socket.on('kicked', ({ reason } = {}) => {
+      addToast(reason || 'You were removed from the room by the admin.', 'error');
+      sessionStorage.removeItem(`can_edit_${roomId}`);
+      navigate('/');
     });
 
     socket.on('sync-step-1', ({ fileName, update }) => {
@@ -1263,11 +1490,12 @@ export default function EditorPage() {
           }
         });
         setFileTree(prev => {
-          const next = { ...prev };
+          let next = { ...prev };
           for (const [p, n] of Object.entries(serverTree)) {
             if (n && n.type === 'file' && n.value === '' && prev[p]?.value && !yjsDocs.current.get(p)?.getText('content').length) {
               continue;
             }
+            next = ensureParentFolders(next, p);
             next[p] = n;
           }
           return next;
@@ -1283,17 +1511,56 @@ export default function EditorPage() {
       }
     });
 
-    socket.on('tree-change', ({ op, path, node, extraPaths }) => {
+    socket.on('tree-change', ({ op, path, newPath, node, extraPaths }) => {
       if (op === 'add') {
         if (node?.type === 'file' && !yjsDocs.current.has(path)) yjsDocs.current.set(path, new Y.Doc());
-        setFileTree(prev => ({ ...prev, [path]: node, ...(extraPaths ?? {}) }));
+        setFileTree(prev => {
+          let next = ensureParentFolders({ ...prev }, path);
+          next[path] = node;
+          if (extraPaths && typeof extraPaths === 'object') {
+            Object.entries(extraPaths).forEach(([ep, en]) => {
+              next = ensureParentFolders(next, ep);
+              next[ep] = en;
+              if (en?.type === 'file' && !yjsDocs.current.has(ep)) yjsDocs.current.set(ep, new Y.Doc());
+            });
+          }
+          return next;
+        });
       } else if (op === 'delete') {
         setFileTree(prev => {
           const next = { ...prev };
-          Object.keys(next).forEach(k => { if (k === path || k.startsWith(path + '/')) delete next[k]; });
+          Object.keys(next).forEach(k => {
+            if (k === path || k.startsWith(path + '/')) {
+              delete next[k];
+              if (yjsDocs.current.has(k)) {
+                try { yjsDocs.current.get(k).destroy(); } catch { /* ignore */ }
+                yjsDocs.current.delete(k);
+              }
+            }
+          });
           return next;
         });
-        setOpenTabs(prev => prev.filter(p => p !== path));
+        setOpenTabs(prev => prev.filter(p => p !== path && !p.startsWith(path + '/')));
+      } else if ((op === 'rename' || op === 'move') && newPath) {
+        setFileTree(prev => {
+          let next = ensureParentFolders({ ...prev }, newPath);
+          Object.keys(prev).forEach(oldKey => {
+            if (oldKey === path || oldKey.startsWith(path + '/')) {
+              const suffix = oldKey.slice(path.length);
+              const destKey = newPath + suffix;
+              next[destKey] = { ...prev[oldKey], name: destKey.split('/').pop() };
+              delete next[oldKey];
+              if (yjsDocs.current.has(oldKey)) {
+                const doc = yjsDocs.current.get(oldKey);
+                yjsDocs.current.delete(oldKey);
+                yjsDocs.current.set(destKey, doc);
+              }
+            }
+          });
+          return next;
+        });
+        setOpenTabs(prev => prev.map(p => (p === path || p.startsWith(path + '/')) ? newPath + p.slice(path.length) : p));
+        setActiveFilePath(prev => (prev === path || prev.startsWith(path + '/')) ? newPath + prev.slice(path.length) : prev);
       }
     });
 
@@ -1358,17 +1625,31 @@ export default function EditorPage() {
     setDirtyFiles(prev => new Set(prev).add(activeFilePath));
     const doc = yjsDocs.current.get(activeFilePath);
     if (doc) applyTextDiff(doc.getText('content'), newVal);
-  }, [activeFilePath, applyTextDiff]);
+
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('update-participant', roomId, { activeFile: activeFilePath, isEditing: true });
+      emitCursorUpdate(editorRef.current, true);
+      if (editingStopTimerRef.current) clearTimeout(editingStopTimerRef.current);
+      editingStopTimerRef.current = setTimeout(() => {
+        socketRef.current?.emit('update-participant', roomId, { isEditing: false });
+      }, 1500);
+    }
+  }, [activeFilePath, applyTextDiff, roomId, emitCursorUpdate]);
 
   const openFileInTab = useCallback(path => {
     setActiveFilePath(path);
+    activeFilePathRef.current = path;
     if (path.endsWith('.html')) setPreviewFilePath(path);
     setOpenTabs(prev => prev.includes(path) ? prev : [...prev, path]);
     setWorkspaceMode('code');
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('update-participant', roomId, { activeFile: path });
+    }
+    requestAnimationFrame(() => renderRemoteCursors());
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setIsSidebarCollapsed(true);
     }
-  }, []);
+  }, [roomId, renderRemoteCursors]);
 
   const closeTab = useCallback((path, e) => {
     e?.stopPropagation();
@@ -1378,6 +1659,161 @@ export default function EditorPage() {
       return filtered;
     });
   }, [activeFilePath]);
+
+  // ── Synchronized File & Folder Operations ─────────────────────────────────
+  const createTreeItem = useCallback((rawName, parent = '', type = 'file') => {
+    if (!canEdit) {
+      addToast('Read-only mode: cannot create files or folders.', 'error');
+      return;
+    }
+    const cleanInput = rawName.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!cleanInput || cleanInput.includes('..')) return;
+    const cleanParent = (parent || '').replace(/^\/+|\/+$/g, '');
+    const fullPath = cleanParent ? `${cleanParent}/${cleanInput}` : cleanInput;
+    const baseName = fullPath.split('/').pop();
+    const isFolder = type === 'folder';
+    const node = {
+      type: isFolder ? 'folder' : 'file',
+      name: baseName,
+      language: isFolder ? 'plaintext' : inferLanguage(baseName),
+      value: '',
+    };
+
+    setFileTree(prev => {
+      let next = ensureParentFolders({ ...prev }, fullPath);
+      if (!next[fullPath]) next[fullPath] = node;
+      fileTreeRef.current = next;
+      return next;
+    });
+
+    if (isFolder) {
+      setExpandedFolders(prev => {
+        const n = new Set(prev);
+        if (cleanParent) n.add(cleanParent);
+        n.add(fullPath);
+        return n;
+      });
+    } else {
+      if (!yjsDocs.current.has(fullPath)) yjsDocs.current.set(fullPath, new Y.Doc());
+      if (cleanParent) {
+        setExpandedFolders(prev => new Set(prev).add(cleanParent));
+      }
+      openFileInTab(fullPath);
+    }
+
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('tree-change', roomId, { op: 'add', path: fullPath, node });
+    }
+  }, [canEdit, roomId, addToast, openFileInTab]);
+
+  const deleteTreeItem = useCallback((targetPath) => {
+    if (!canEdit) {
+      addToast('Read-only mode: cannot delete files or folders.', 'error');
+      return;
+    }
+    setFileTree(prev => {
+      const next = { ...prev };
+      Object.keys(next).forEach(k => {
+        if (k === targetPath || k.startsWith(targetPath + '/')) {
+          delete next[k];
+          if (yjsDocs.current.has(k)) {
+            try { yjsDocs.current.get(k).destroy(); } catch { /* ignore */ }
+            yjsDocs.current.delete(k);
+          }
+        }
+      });
+      fileTreeRef.current = next;
+      return next;
+    });
+    setOpenTabs(prev => {
+      const remaining = prev.filter(p => p !== targetPath && !p.startsWith(targetPath + '/'));
+      if (activeFilePathRef.current === targetPath || activeFilePathRef.current.startsWith(targetPath + '/')) {
+        setActiveFilePath(remaining[remaining.length - 1] || 'index.html');
+      }
+      return remaining;
+    });
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('tree-change', roomId, { op: 'delete', path: targetPath });
+    }
+  }, [canEdit, roomId, addToast]);
+
+  const renameTreeItem = useCallback((oldPath, rawNewName) => {
+    setRenamingItem(null);
+    if (!canEdit) {
+      addToast('Read-only mode: cannot rename items.', 'error');
+      return;
+    }
+    const cleanName = (rawNewName || '').trim().replace(/[\\/]/g, '');
+    if (!cleanName || cleanName.includes('..')) return;
+    const parts = oldPath.split('/');
+    parts[parts.length - 1] = cleanName;
+    const newPath = parts.join('/');
+    if (newPath === oldPath || fileTreeRef.current[newPath]) return;
+
+    setFileTree(prev => {
+      let next = ensureParentFolders({ ...prev }, newPath);
+      Object.keys(prev).forEach(oldKey => {
+        if (oldKey === oldPath || oldKey.startsWith(oldPath + '/')) {
+          const suffix = oldKey.slice(oldPath.length);
+          const destKey = newPath + suffix;
+          next[destKey] = { ...prev[oldKey], name: destKey.split('/').pop() };
+          delete next[oldKey];
+          if (yjsDocs.current.has(oldKey)) {
+            const doc = yjsDocs.current.get(oldKey);
+            yjsDocs.current.delete(oldKey);
+            yjsDocs.current.set(destKey, doc);
+          }
+        }
+      });
+      fileTreeRef.current = next;
+      return next;
+    });
+    setOpenTabs(prev => prev.map(p => (p === oldPath || p.startsWith(oldPath + '/')) ? newPath + p.slice(oldPath.length) : p));
+    setActiveFilePath(prev => (prev === oldPath || prev.startsWith(oldPath + '/')) ? newPath + prev.slice(oldPath.length) : prev);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('tree-change', roomId, { op: 'rename', path: oldPath, newPath });
+    }
+  }, [canEdit, roomId, addToast]);
+
+  const moveTreeItem = useCallback((oldPath, targetFolderRaw) => {
+    setMovingItem(null);
+    if (!canEdit) {
+      addToast('Read-only mode: cannot move items.', 'error');
+      return;
+    }
+    const cleanDestFolder = (targetFolderRaw || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (cleanDestFolder.includes('..')) return;
+    const baseName = oldPath.split('/').pop();
+    const newPath = cleanDestFolder ? `${cleanDestFolder}/${baseName}` : baseName;
+    if (newPath === oldPath || newPath.startsWith(oldPath + '/') || fileTreeRef.current[newPath]) return;
+
+    setFileTree(prev => {
+      let next = ensureParentFolders({ ...prev }, newPath);
+      Object.keys(prev).forEach(oldKey => {
+        if (oldKey === oldPath || oldKey.startsWith(oldPath + '/')) {
+          const suffix = oldKey.slice(oldPath.length);
+          const destKey = newPath + suffix;
+          next[destKey] = { ...prev[oldKey], name: destKey.split('/').pop() };
+          delete next[oldKey];
+          if (yjsDocs.current.has(oldKey)) {
+            const doc = yjsDocs.current.get(oldKey);
+            yjsDocs.current.delete(oldKey);
+            yjsDocs.current.set(destKey, doc);
+          }
+        }
+      });
+      fileTreeRef.current = next;
+      return next;
+    });
+    if (cleanDestFolder) {
+      setExpandedFolders(prev => new Set(prev).add(cleanDestFolder));
+    }
+    setOpenTabs(prev => prev.map(p => (p === oldPath || p.startsWith(oldPath + '/')) ? newPath + p.slice(oldPath.length) : p));
+    setActiveFilePath(prev => (prev === oldPath || prev.startsWith(oldPath + '/')) ? newPath + prev.slice(oldPath.length) : prev);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('tree-change', roomId, { op: 'move', path: oldPath, newPath });
+    }
+  }, [canEdit, roomId, addToast]);
 
   // ── AI Proposal Approval & Rejection Handlers (Phase 2) ───────────────────
   const handleApproveProposal = useCallback(async (proposal) => {
@@ -1428,13 +1864,14 @@ export default function EditorPage() {
 
       const newlyCreatedPaths = [];
 
-      // 1. Update fileTree state
+      // 1. Update fileTree state (ensuring nested parent folders exist)
       setFileTree(prev => {
-        const nextTree = { ...prev };
+        let nextTree = { ...prev };
         for (const change of appliedChanges) {
           const filePath = change.path;
           const isNew = !prev[filePath];
           if (isNew) newlyCreatedPaths.push(filePath);
+          nextTree = ensureParentFolders(nextTree, filePath);
 
           nextTree[filePath] = {
             type: 'file',
@@ -2095,9 +2532,13 @@ export default function EditorPage() {
               if (activeActivityTab === 'collab') setIsSidebarCollapsed(!isSidebarCollapsed);
               else { setActiveActivityTab('collab'); setIsSidebarCollapsed(false); }
             }}
-            title="Collaborators"
+            title={`Collaborators (${onlineCount} online)`}
+            style={{ position: 'relative' }}
           >
             <Users size={18} />
+            {onlineCount > 1 && (
+              <span className="cc-act-badge">{onlineCount}</span>
+            )}
           </button>
 
           <button
@@ -2161,7 +2602,7 @@ export default function EditorPage() {
 
               {newItem.visible && (
                 <div className="new-item-row-light">
-                  <FileText size={12} color="#6366f1" />
+                  {newItem.type === 'folder' ? <FolderPlus size={12} color="#818cf8" /> : <FileText size={12} color="#6366f1" />}
                   <input
                     ref={newItemRef}
                     value={newItem.name}
@@ -2170,15 +2611,15 @@ export default function EditorPage() {
                       if (e.key === 'Enter') {
                         const name = newItem.name.trim();
                         if (name) {
-                          const lang = inferLanguage(name);
-                          setFileTree(p => ({ ...p, [name]: { type: 'file', name, language: lang, value: '' } }));
-                          openFileInTab(name);
+                          createTreeItem(name, newItem.parent, newItem.type);
                         }
                         setNewItem({ visible: false, parent: '', type: 'file', name: '' });
                       }
                       if (e.key === 'Escape') setNewItem({ visible: false, parent: '', type: 'file', name: '' });
                     }}
-                    placeholder="filename.html / style.css / script.js"
+                    placeholder={newItem.parent
+                      ? `${newItem.parent}/${newItem.type === 'folder' ? 'subfolder' : 'file.js'}`
+                      : (newItem.type === 'folder' ? 'folder-name' : 'filename.html / components/Header.jsx')}
                     className="new-item-input-light"
                     autoFocus
                   />
@@ -2186,7 +2627,7 @@ export default function EditorPage() {
               )}
 
               <div className="cc-sidebar-tree">
-                {Object.entries(fileTree).map(([path, node]) => (
+                {getChildren(fileTree, '').map(([path, node]) => (
                   <TreeNode
                     key={path}
                     path={path}
@@ -2195,11 +2636,22 @@ export default function EditorPage() {
                     level={0}
                     activeFilePath={activeFilePath}
                     onFileClick={openFileInTab}
-                    onDelete={p => setFileTree(prev => { const n = { ...prev }; delete n[p]; return n; })}
+                    onDelete={deleteTreeItem}
                     expandedFolders={expandedFolders}
                     toggleFolder={f => setExpandedFolders(prev => { const n = new Set(prev); n.has(f) ? n.delete(f) : n.add(f); return n; })}
-                    onAddFile={() => setNewItem({ visible: true, parent: '', type: 'file', name: '' })}
-                    onAddFolder={() => setNewItem({ visible: true, parent: '', type: 'folder', name: '' })}
+                    onAddFile={parentPath => {
+                      setExpandedFolders(prev => new Set(prev).add(parentPath));
+                      setNewItem({ visible: true, parent: parentPath || '', type: 'file', name: '' });
+                    }}
+                    onAddFolder={parentPath => {
+                      setExpandedFolders(prev => new Set(prev).add(parentPath));
+                      setNewItem({ visible: true, parent: parentPath || '', type: 'folder', name: '' });
+                    }}
+                    canEdit={canEdit}
+                    renamingItem={renamingItem}
+                    setRenamingItem={setRenamingItem}
+                    onRenameCommit={renameTreeItem}
+                    onMoveStart={pathToMove => setMovingItem({ path: pathToMove, targetFolder: '' })}
                   />
                 ))}
               </div>
@@ -2238,7 +2690,7 @@ export default function EditorPage() {
           {activeActivityTab === 'collab' && (
             <div className="cc-search-container">
               <div className="cc-sidebar-header">
-                <span className="cc-sidebar-title">Collaborators</span>
+                <span className="cc-sidebar-title">Collaborators ({onlineCount})</span>
                 {isMobile && (
                   <button
                     className="cc-tool-btn"
@@ -2249,14 +2701,106 @@ export default function EditorPage() {
                   </button>
                 )}
               </div>
-              <div style={{ padding: 14, fontSize: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                  <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
-                  <span style={{ fontWeight: 600 }}>You ({isAdmin ? 'Admin' : canEdit ? 'Editor' : 'Viewer'})</span>
+              <div className="cc-collab-panel">
+                <div className="cc-collab-room-bar">
+                  <span>Room: <strong style={{ color: '#f1f3f7' }}>{roomId}</strong></span>
+                  <button
+                    className="cc-tool-btn"
+                    onClick={() => {
+                      setNameInputDraft(displayName || '');
+                      setShowNamePrompt(true);
+                    }}
+                    title="Change Display Name"
+                  >
+                    <Pencil size={11} />
+                  </button>
                 </div>
-                <div style={{ color: 'var(--cc-text-muted)', fontSize: 11, lineHeight: 1.5 }}>
-                  Share Room ID: <strong style={{ color: '#f1f3f7' }}>{roomId}</strong> with peers to write and preview code together in real time.
-                </div>
+
+                {participants.length === 0 ? (
+                  <div className="cc-collab-item">
+                    <span className="cc-collab-dot" style={{ background: '#10b981' }} />
+                    <div className="cc-collab-info">
+                      <div className="cc-collab-name-row">
+                        <span>{displayName || 'You'}</span>
+                        <span className={`cc-role-badge ${isAdmin ? 'admin' : canEdit ? 'editor' : 'viewer'}`}>
+                          {isAdmin ? 'Admin' : canEdit ? 'Editor' : 'Viewer'}
+                        </span>
+                      </div>
+                      <div className="cc-collab-meta">Online • {activeFilePath}</div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="cc-collab-list">
+                    {participants.map(p => {
+                      const isSelf = p.socketId === socketRef.current?.id;
+                      return (
+                        <div key={p.socketId} className={`cc-collab-item ${!p.online ? 'offline' : ''}`}>
+                          <span
+                            className="cc-collab-dot"
+                            style={{ background: p.online ? (p.color || '#10b981') : '#64748b' }}
+                          />
+                          <div className="cc-collab-info">
+                            <div className="cc-collab-name-row">
+                              <span className="cc-collab-name">
+                                {p.name}{isSelf ? ' (You)' : ''}
+                              </span>
+                              <span className={`cc-role-badge ${p.role}`}>
+                                {p.role === 'admin' && <Shield size={9} style={{ marginRight: 2 }} />}
+                                {p.role === 'admin' ? 'Admin' : p.role === 'editor' ? 'Editor' : 'Viewer'}
+                              </span>
+                            </div>
+                            <div className="cc-collab-meta">
+                              <span>{p.online ? 'Online' : 'Offline'}</span>
+                              {p.online && p.activeFile && (
+                                <span>• {p.activeFile}</span>
+                              )}
+                              {p.online && p.isEditing && (
+                                <span className="cc-collab-editing">Editing</span>
+                              )}
+                            </div>
+                          </div>
+                          {isAdmin && !isSelf && p.online && (
+                            <div className="cc-collab-actions">
+                              <button
+                                className="cc-tool-btn"
+                                onClick={() => {
+                                  const ev = p.role === 'editor' ? 'deny-edit' : 'grant-edit';
+                                  socketRef.current?.emit(ev, { requesterSocketId: p.socketId, roomId });
+                                }}
+                                title={p.role === 'editor' ? 'Set Read-Only' : 'Grant Edit Access'}
+                              >
+                                <UserCheck size={12} />
+                              </button>
+                              <button
+                                className="cc-tool-btn"
+                                onClick={() => socketRef.current?.emit('remove-participant', { targetSocketId: p.socketId, roomId })}
+                                title="Remove Participant"
+                                style={{ color: '#f87171' }}
+                              >
+                                <UserMinus size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {attributions.length > 0 && (
+                  <div className="cc-attribution-section">
+                    <div className="cc-attribution-title">Recent Code Changes</div>
+                    <div className="cc-attribution-list">
+                      {attributions.slice(0, 8).map(attr => (
+                        <div key={attr.id} className="cc-attribution-item">
+                          <span className="cc-collab-dot" style={{ background: attr.color || '#818cf8' }} />
+                          <span className="cc-attribution-user">{attr.userName}</span>
+                          <span className="cc-attribution-file">{attr.fileName}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2326,13 +2870,19 @@ export default function EditorPage() {
                       }
                     });
                     setIsMonacoReady(true);
+                    renderRemoteCursors();
                     editor.onDidChangeCursorPosition(e => {
                       setCursorPosition({ line: e.position.lineNumber, column: e.position.column });
+                      emitCursorUpdate(editor, false);
+                    });
+                    editor.onDidChangeCursorSelection(() => {
+                      emitCursorUpdate(editor, false);
                     });
                     editor.onDidChangeModel(() => {
                       requestAnimationFrame(() => {
                         const pos = editor.getPosition();
                         if (pos) setCursorPosition({ line: pos.lineNumber, column: pos.column });
+                        renderRemoteCursors();
                       });
                     });
                   }}
@@ -2473,8 +3023,19 @@ export default function EditorPage() {
         <div className="cc-status-group">
           <div className="cc-status-pill accent">
             <Radio size={11} style={{ marginRight: 3 }} />
-            <span>{isConnected ? 'Collab: Connected' : 'Collab: Local'}</span>
+            <span>{isConnected ? `Collab: Connected (${onlineCount})` : 'Collab: Local'}</span>
           </div>
+
+          {(() => {
+            const fileAttr = attributions.find(a => a.fileName === activeFilePath);
+            if (!fileAttr) return null;
+            return (
+              <div className="cc-status-pill" title={`Last edited by ${fileAttr.userName}`}>
+                <span className="cc-collab-dot" style={{ background: fileAttr.color || '#818cf8', marginRight: 5 }} />
+                <span>Edited by {fileAttr.userName}</span>
+              </div>
+            );
+          })()}
 
           <div
             className={`cc-status-pill clickable ${workspaceMode === 'ai' ? 'accent' : ''}`}
@@ -2589,6 +3150,92 @@ export default function EditorPage() {
             <span>Collab</span>
           </button>
         </nav>
+      )}
+
+      {/* Display Name Prompt Modal on First Room Join */}
+      {showNamePrompt && (
+        <div className="cc-modal-overlay" onClick={() => setShowNamePrompt(false)}>
+          <div className="cc-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="cc-modal-title">Join Room {roomId}</div>
+            <div className="cc-modal-subtitle">
+              Enter your display name so collaborators can see your cursor and code attribution.
+            </div>
+            <input
+              className="cc-modal-input"
+              value={nameInputDraft}
+              onChange={e => setNameInputDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && nameInputDraft.trim()) {
+                  const clean = nameInputDraft.trim().slice(0, 32);
+                  setDisplayName(clean);
+                  sessionStorage.setItem(`collab_display_name_${roomId}`, clean);
+                  localStorage.setItem('collab_default_name', clean);
+                  socketRef.current?.emit('update-participant', roomId, { name: clean });
+                  setShowNamePrompt(false);
+                }
+              }}
+              placeholder="e.g. Alex, Sam"
+              maxLength={32}
+              autoFocus
+            />
+            <div className="cc-modal-actions">
+              <button
+                className="cc-modal-btn secondary"
+                onClick={() => setShowNamePrompt(false)}
+              >
+                Skip
+              </button>
+              <button
+                className="cc-modal-btn primary"
+                onClick={() => {
+                  const clean = nameInputDraft.trim().slice(0, 32);
+                  if (!clean) return;
+                  setDisplayName(clean);
+                  sessionStorage.setItem(`collab_display_name_${roomId}`, clean);
+                  localStorage.setItem('collab_default_name', clean);
+                  socketRef.current?.emit('update-participant', roomId, { name: clean });
+                  setShowNamePrompt(false);
+                }}
+              >
+                Save Name
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Move File / Folder Modal */}
+      {movingItem && (
+        <div className="cc-modal-overlay" onClick={() => setMovingItem(null)}>
+          <div className="cc-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="cc-modal-title">Move "{movingItem.path}"</div>
+            <div className="cc-modal-subtitle">
+              Enter destination folder path (leave empty for project root).
+            </div>
+            <input
+              className="cc-modal-input"
+              value={movingItem.targetFolder}
+              onChange={e => setMovingItem(p => ({ ...p, targetFolder: e.target.value }))}
+              onKeyDown={e => {
+                if (e.key === 'Enter') moveTreeItem(movingItem.path, movingItem.targetFolder);
+                if (e.key === 'Escape') setMovingItem(null);
+              }}
+              placeholder="e.g. components or styles (blank = root)"
+              autoFocus
+            />
+            <div className="cc-modal-actions">
+              <button className="cc-modal-btn secondary" onClick={() => setMovingItem(null)}>
+                Cancel
+              </button>
+              <button
+                className="cc-modal-btn primary"
+                onClick={() => moveTreeItem(movingItem.path, movingItem.targetFolder)}
+              >
+                Move
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

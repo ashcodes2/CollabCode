@@ -130,6 +130,81 @@ function verifyAdminToken(providedToken, actualToken) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function hashRoomPassword(password) {
+  if (typeof password !== 'string' || !password.trim()) return null;
+  return crypto.createHash('sha256').update(password.trim()).digest('hex');
+}
+
+function verifyRoomPassword(provided, expectedHash) {
+  if (!expectedHash) return true;
+  if (typeof provided !== 'string' || !provided.trim()) return false;
+  const providedHash = hashRoomPassword(provided);
+  return verifyAdminToken(providedHash, expectedHash);
+}
+
+const COLLAB_COLORS = [
+  '#818cf8', '#34d399', '#f472b6', '#fbbf24', '#38bdf8',
+  '#fb7185', '#a78bfa', '#2dd4bf', '#f97316', '#a3e635',
+];
+
+function assignParticipantColor(room) {
+  const used = new Set();
+  if (room?.participants) {
+    room.participants.forEach((p) => {
+      if (p.online && p.color) used.add(p.color);
+    });
+  }
+  const available = COLLAB_COLORS.find((c) => !used.has(c));
+  if (available) return available;
+  const idx = room?.participants ? room.participants.size % COLLAB_COLORS.length : 0;
+  return COLLAB_COLORS[idx];
+}
+
+function ensureParentFoldersInTree(tree, targetPath) {
+  if (!tree || typeof targetPath !== 'string') return;
+  const parts = targetPath.split('/').filter(Boolean);
+  for (let i = 0; i < parts.length - 1; i++) {
+    const folderPath = parts.slice(0, i + 1).join('/');
+    if (!tree[folderPath]) {
+      tree[folderPath] = {
+        type: 'folder',
+        name: parts[i],
+        language: 'plaintext',
+        value: '',
+      };
+    }
+  }
+}
+
+function broadcastRoomParticipants(roomId) {
+  const room = rooms.get(roomId);
+  if (!room || !room.participants) return;
+  const now = Date.now();
+  const list = [];
+  room.participants.forEach((p, sid) => {
+    // Keep offline entries for up to 2 minutes so Collaborators panel can display online/offline status
+    if (!p.online && now - (p.lastActiveAt || p.joinedAt || now) > 120000) {
+      room.participants.delete(sid);
+      return;
+    }
+    const role = room.adminSocketId === sid ? 'admin' : room.editors.has(sid) ? 'editor' : 'viewer';
+    p.role = role;
+    list.push({ ...p, role });
+  });
+  list.sort((a, b) => {
+    if (a.role === 'admin' && b.role !== 'admin') return -1;
+    if (b.role === 'admin' && a.role !== 'admin') return 1;
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return (a.joinedAt || 0) - (b.joinedAt || 0);
+  });
+  const onlineCount = list.filter((p) => p.online).length;
+  io.to(roomId).emit('room-participants', {
+    participants: list,
+    onlineCount,
+    attributions: (room.recentAttributions || []).slice(0, 15),
+  });
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 io.on('connection', (socket) => {
   console.log(`User connected: ${socket.id}`);
@@ -137,12 +212,18 @@ io.on('connection', (socket) => {
   socket.on('join-room', (data) => {
     let roomId = null;
     let clientAdminToken = null;
+    let clientPassword = null;
+    let displayName = null;
+    let forceReadOnly = false;
 
     if (typeof data === 'string') {
       roomId = data.trim();
     } else if (data && typeof data === 'object') {
       roomId = typeof data.roomId === 'string' ? data.roomId.trim() : null;
       clientAdminToken = typeof data.adminToken === 'string' ? data.adminToken.trim() : null;
+      clientPassword = typeof data.password === 'string' ? data.password : null;
+      displayName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 32) : null;
+      forceReadOnly = Boolean(data.readOnly);
     }
 
     if (!roomId || roomId.length > 64) return;
@@ -150,14 +231,20 @@ io.on('connection', (socket) => {
     socket.join(roomId);
     console.log(`${socket.id} joined room ${roomId}`);
 
+    let wrongPassword = false;
+
     if (!rooms.has(roomId)) {
       // Server authoritatively generates a 256-bit cryptographically secure token
       const serverAdminToken = crypto.randomBytes(32).toString('hex');
       rooms.set(roomId, {
         adminSocketId: socket.id,
         adminToken: serverAdminToken,
+        passwordHash: hashRoomPassword(clientPassword),
         members: new Set([socket.id]),
         editors: new Set([socket.id]),
+        participants: new Map(),
+        recentAttributions: [],
+        attributionThrottle: new Map(),
         cleanupTimer: null,
         adminReconnectTimer: null,
       });
@@ -165,6 +252,9 @@ io.on('connection', (socket) => {
     } else {
       const room = rooms.get(roomId);
       room.members.add(socket.id);
+      if (!room.participants) room.participants = new Map();
+      if (!room.recentAttributions) room.recentAttributions = [];
+      if (!room.attributionThrottle) room.attributionThrottle = new Map();
 
       // Cancel room cleanup timer if active
       if (room.cleanupTimer) {
@@ -173,7 +263,7 @@ io.on('connection', (socket) => {
       }
 
       // If client presents a valid cryptographically matching admin token, restore admin rights!
-      if (clientAdminToken && room.adminToken && verifyAdminToken(clientAdminToken, room.adminToken)) {
+      if (!forceReadOnly && clientAdminToken && room.adminToken && verifyAdminToken(clientAdminToken, room.adminToken)) {
         room.adminSocketId = socket.id;
         room.editors.add(socket.id);
         if (room.adminReconnectTimer) {
@@ -181,17 +271,47 @@ io.on('connection', (socket) => {
           room.adminReconnectTimer = null;
         }
         console.log(`${socket.id} restored as admin of room ${roomId}`);
+      } else if (!forceReadOnly) {
+        if (room.passwordHash) {
+          if (verifyRoomPassword(clientPassword, room.passwordHash)) {
+            room.editors.add(socket.id);
+          } else if (clientPassword && clientPassword.trim()) {
+            wrongPassword = true;
+          }
+        } else {
+          // Open room: collaborators can edit by default
+          room.editors.add(socket.id);
+        }
       }
     }
 
     const room = rooms.get(roomId);
     const isAdmin = room.adminSocketId === socket.id;
     const canEdit = isAdmin || room.editors.has(socket.id);
+    const role = isAdmin ? 'admin' : canEdit ? 'editor' : 'viewer';
+    const fallbackName = isAdmin ? 'Admin' : `Collaborator ${room.participants.size + 1}`;
+    const safeName = displayName || fallbackName;
+    const color = assignParticipantColor(room);
+
+    room.participants.set(socket.id, {
+      socketId: socket.id,
+      name: safeName,
+      color,
+      role,
+      online: true,
+      activeFile: null,
+      isEditing: false,
+      joinedAt: Date.now(),
+      lastActiveAt: Date.now(),
+    });
 
     // Send role info. adminToken is ONLY transmitted to the authenticated admin
     socket.emit('room-role', {
       isAdmin,
       canEdit,
+      wrongPassword,
+      hasPassword: Boolean(room.passwordHash),
+      self: room.participants.get(socket.id),
       adminToken: isAdmin ? room.adminToken : undefined,
     });
 
@@ -212,6 +332,9 @@ io.on('connection', (socket) => {
     if (fileTrees.has(roomId)) {
       socket.emit('tree-init', fileTrees.get(roomId));
     }
+
+    // Broadcast updated participant list to all room members
+    broadcastRoomParticipants(roomId);
   });
 
   // ── Yjs sync ─────────────────────────────────────────────────────────────
@@ -247,6 +370,7 @@ io.on('connection', (socket) => {
       const hasPendingStructs = Boolean(doc.store?.pendingStructs?.structs?.size > 0);
 
       if (!(hasPendingStructs && latestValue === '' && tree[fileName]?.value)) {
+        ensureParentFoldersInTree(tree, fileName);
         if (tree[fileName]) {
           tree[fileName] = { ...tree[fileName], value: latestValue };
         } else {
@@ -257,21 +381,103 @@ io.on('connection', (socket) => {
         }
       }
 
+      // Record code attribution for all room participants (throttled per user+file)
+      const editor = room.participants?.get(socket.id);
+      if (editor) {
+        editor.activeFile = fileName;
+        editor.lastActiveAt = Date.now();
+        const throttleKey = `${socket.id}:${fileName}`;
+        const prevAt = room.attributionThrottle?.get(throttleKey) || 0;
+        if (Date.now() - prevAt >= 1500) {
+          room.attributionThrottle?.set(throttleKey, Date.now());
+          const attr = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            fileName,
+            socketId: socket.id,
+            userName: editor.name,
+            color: editor.color,
+            role: editor.role,
+            timestamp: Date.now(),
+          };
+          if (!Array.isArray(room.recentAttributions)) room.recentAttributions = [];
+          room.recentAttributions.unshift(attr);
+          if (room.recentAttributions.length > 20) room.recentAttributions.length = 20;
+          io.to(roomId).emit('code-attribution', attr);
+        }
+      }
+
       // Relay to all OTHER clients in the room
-      socket.to(roomId).emit('sync-update', { fileName, update });
+      socket.to(roomId).emit('sync-update', { fileName, update, editorName: editor?.name, editorColor: editor?.color });
       notifyRoomReload(roomId);
     } catch (err) {
       console.error('Yjs sync-update error:', err.message);
     }
   });
 
-  // ── Awareness (cursors) ──────────────────────────────────────────────────
+  // ── Awareness & Real-Time Monaco Cursors ─────────────────────────────────
   socket.on('awareness-update', (roomIdRaw, awarenessUpdate) => {
     if (typeof roomIdRaw !== 'string' || !awarenessUpdate) return;
     const roomId = roomIdRaw.trim();
     const room = rooms.get(roomId);
     if (!room || !room.members.has(socket.id)) return;
     socket.to(roomId).emit('awareness-update', awarenessUpdate);
+  });
+
+  socket.on('cursor-update', (roomIdRaw, payload) => {
+    if (typeof roomIdRaw !== 'string' || !payload || typeof payload !== 'object') return;
+    const roomId = roomIdRaw.trim();
+    const room = rooms.get(roomId);
+    if (!room || !room.members.has(socket.id)) return;
+    const participant = room.participants?.get(socket.id);
+    if (!participant) return;
+
+    const cleanFile = sanitizePath(payload.fileName);
+    if (cleanFile) participant.activeFile = cleanFile;
+    participant.lastActiveAt = Date.now();
+
+    socket.to(roomId).emit('cursor-update', {
+      socketId: socket.id,
+      name: participant.name,
+      color: participant.color,
+      role: participant.role,
+      fileName: cleanFile || payload.fileName,
+      position: payload.position || null,
+      selection: payload.selection || null,
+      isEditing: Boolean(payload.isEditing),
+    });
+  });
+
+  socket.on('update-participant', (roomIdRaw, updates) => {
+    if (typeof roomIdRaw !== 'string' || !updates || typeof updates !== 'object') return;
+    const roomId = roomIdRaw.trim();
+    const room = rooms.get(roomId);
+    if (!room || !room.members.has(socket.id)) return;
+    const participant = room.participants?.get(socket.id);
+    if (!participant) return;
+
+    let changed = false;
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      const nextName = updates.name.trim().slice(0, 32);
+      if (participant.name !== nextName) {
+        participant.name = nextName;
+        changed = true;
+      }
+    }
+    if (typeof updates.activeFile === 'string') {
+      const cleanFile = sanitizePath(updates.activeFile);
+      if (cleanFile && participant.activeFile !== cleanFile) {
+        participant.activeFile = cleanFile;
+        changed = true;
+      }
+    }
+    if (typeof updates.isEditing === 'boolean' && participant.isEditing !== updates.isEditing) {
+      participant.isEditing = updates.isEditing;
+      changed = true;
+    }
+    participant.lastActiveAt = Date.now();
+    if (changed) {
+      broadcastRoomParticipants(roomId);
+    }
   });
 
   // ── Mode change (web ↔ code) + language change ────────────────────────────
@@ -293,7 +499,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const { op, path: rawPath, node, extraPaths } = payload;
+    const { op, path: rawPath, newPath: rawNewPath, node, extraPaths } = payload;
     const path = sanitizePath(rawPath);
     if (!path) return;
 
@@ -301,6 +507,7 @@ io.on('connection', (socket) => {
     const tree = fileTrees.get(roomId);
 
     if (op === 'add' && node && typeof node === 'object') {
+      ensureParentFoldersInTree(tree, path);
       const sanitizedNode = {
         type: node.type === 'folder' ? 'folder' : 'file',
         name: typeof node.name === 'string' ? node.name.slice(0, 100) : 'untitled',
@@ -324,22 +531,22 @@ io.on('connection', (socket) => {
       initDoc(path, sanitizedNode);
 
       if (extraPaths && typeof extraPaths === 'object') {
-        const sanitizedExtra = {};
         Object.entries(extraPaths).forEach(([ep, en]) => {
           const cleanEp = sanitizePath(ep);
           if (cleanEp && en && typeof en === 'object') {
+            ensureParentFoldersInTree(tree, cleanEp);
             const cleanEn = {
               type: en.type === 'folder' ? 'folder' : 'file',
               name: typeof en.name === 'string' ? en.name.slice(0, 100) : 'untitled',
               language: typeof en.language === 'string' ? en.language.slice(0, 30) : 'plaintext',
               value: typeof en.value === 'string' ? en.value.slice(0, 500000) : '',
             };
-            sanitizedExtra[cleanEp] = cleanEn;
             tree[cleanEp] = cleanEn;
             initDoc(cleanEp, cleanEn);
           }
         });
       }
+      socket.to(roomId).emit('tree-change', { op, path, node: sanitizedNode, extraPaths });
     } else if (op === 'delete') {
       const docs = getRoomDocs(roomId);
       Object.keys(tree).forEach(k => {
@@ -351,10 +558,37 @@ io.on('connection', (socket) => {
           }
         }
       });
+      socket.to(roomId).emit('tree-change', { op, path });
+    } else if (op === 'rename' || op === 'move') {
+      const newPath = sanitizePath(rawNewPath);
+      if (!newPath || newPath === path || newPath.startsWith(path + '/')) return;
+
+      ensureParentFoldersInTree(tree, newPath);
+      const docs = getRoomDocs(roomId);
+      const keysToMove = Object.keys(tree).filter(k => k === path || k.startsWith(path + '/'));
+      const newEntries = {};
+
+      keysToMove.forEach(oldKey => {
+        const suffix = oldKey.slice(path.length);
+        const destKey = newPath + suffix;
+        const entry = tree[oldKey];
+        const destName = destKey.split('/').pop();
+        newEntries[destKey] = {
+          ...entry,
+          name: destName,
+        };
+        delete tree[oldKey];
+        if (docs.has(oldKey)) {
+          const doc = docs.get(oldKey);
+          docs.delete(oldKey);
+          docs.set(destKey, doc);
+        }
+      });
+
+      Object.assign(tree, newEntries);
+      socket.to(roomId).emit('tree-change', { op, path, newPath });
     }
 
-    // Relay to all other clients
-    socket.to(roomId).emit('tree-change', { op, path, node, extraPaths });
     notifyRoomReload(roomId);
   });
 
@@ -369,6 +603,7 @@ io.on('connection', (socket) => {
     Object.entries(snapshot).forEach(([p, n]) => {
       const cleanP = sanitizePath(p);
       if (cleanP && n && typeof n === 'object' && !tree[cleanP]) {
+        ensureParentFoldersInTree(tree, cleanP);
         const cleanVal = typeof n.value === 'string' ? n.value.slice(0, 500000) : '';
         tree[cleanP] = {
           type: n.type === 'folder' ? 'folder' : 'file',
@@ -419,9 +654,10 @@ io.on('connection', (socket) => {
 
     room.editors.add(requesterSocketId);
     io.to(requesterSocketId).emit('edit-granted');
+    broadcastRoomParticipants(roomId);
   });
 
-  // Admin denies → notify guest
+  // Admin denies / revokes edit → notify guest
   socket.on('deny-edit', ({ requesterSocketId, roomId: roomIdRaw }) => {
     if (typeof roomIdRaw !== 'string') return;
     const roomId = roomIdRaw.trim();
@@ -430,6 +666,38 @@ io.on('connection', (socket) => {
 
     room.editors.delete(requesterSocketId);
     io.to(requesterSocketId).emit('edit-denied');
+    broadcastRoomParticipants(roomId);
+  });
+
+  // Admin removes a participant from the room
+  socket.on('remove-participant', ({ targetSocketId, roomId: roomIdRaw }) => {
+    if (typeof roomIdRaw !== 'string' || typeof targetSocketId !== 'string') return;
+    const roomId = roomIdRaw.trim();
+    const room = rooms.get(roomId);
+    if (!room || room.adminSocketId !== socket.id) return;
+    if (targetSocketId === socket.id || !room.members.has(targetSocketId)) return;
+
+    room.members.delete(targetSocketId);
+    room.editors.delete(targetSocketId);
+    room.participants?.delete(targetSocketId);
+
+    const targetSocket = io.sockets.sockets.get(targetSocketId);
+    if (targetSocket) {
+      targetSocket.emit('kicked', { roomId, reason: 'Removed from room by admin.' });
+      targetSocket.leave(roomId);
+    }
+    broadcastRoomParticipants(roomId);
+  });
+
+  // Admin updates room password / settings
+  socket.on('update-room-settings', ({ roomId: roomIdRaw, password }) => {
+    if (typeof roomIdRaw !== 'string') return;
+    const roomId = roomIdRaw.trim();
+    const room = rooms.get(roomId);
+    if (!room || room.adminSocketId !== socket.id) return;
+
+    room.passwordHash = hashRoomPassword(password);
+    io.to(roomId).emit('room-settings-updated', { hasPassword: Boolean(room.passwordHash) });
   });
 
   // ── Cleanup ───────────────────────────────────────────────────────────────
@@ -440,6 +708,13 @@ io.on('connection', (socket) => {
       if (room.members.has(socket.id)) {
         room.members.delete(socket.id);
         room.editors.delete(socket.id);
+        const participant = room.participants?.get(socket.id);
+        if (participant) {
+          participant.online = false;
+          participant.isEditing = false;
+          participant.lastActiveAt = Date.now();
+        }
+        broadcastRoomParticipants(roomId);
 
         if (room.members.size === 0) {
           // Grace period for room cleanup: 15s to allow fast page reloads/reconnects

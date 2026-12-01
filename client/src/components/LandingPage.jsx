@@ -278,6 +278,7 @@ export default function LandingPage() {
 
   // ── State ───────────────────────────────────────────────────────────────────
   const [tab,            setTab]            = useState('create');
+  const [displayName,    setDisplayName]    = useState(() => localStorage.getItem('collab_default_name') || '');
   const [createRoomId,   setCreateRoomId]   = useState(() => generateRoomId());
   const [createPassword, setCreatePassword] = useState('');
   const [showCreatePass, setShowCreatePass] = useState(false);
@@ -289,6 +290,14 @@ export default function LandingPage() {
   const [copiedId,       setCopiedId]       = useState(false);
 
   // ── Handlers ────────────────────────────────────────────────────────────────
+  const saveDisplayName = (rid) => {
+    const clean = displayName.trim().slice(0, 32);
+    if (clean) {
+      localStorage.setItem('collab_default_name', clean);
+      sessionStorage.setItem(`collab_display_name_${rid}`, clean);
+    }
+  };
+
   const handleCreate = () => {
     const rid = createRoomId.trim().toUpperCase();
     if (!rid) {
@@ -304,10 +313,13 @@ export default function LandingPage() {
       return;
     }
     setCreateError('');
+    saveDisplayName(rid);
     if (createPassword.trim()) {
       localStorage.setItem(`room_pass_${rid}`, createPassword.trim());
+      sessionStorage.setItem(`collab_room_pass_${rid}`, createPassword.trim());
     } else {
       localStorage.removeItem(`room_pass_${rid}`);
+      sessionStorage.removeItem(`collab_room_pass_${rid}`);
     }
     sessionStorage.setItem(`can_edit_${rid}`, 'true');
     navigate(`/editor?room=${rid}`);
@@ -324,17 +336,19 @@ export default function LandingPage() {
       return;
     }
     setJoinError('');
-    const storedPass = localStorage.getItem(`room_pass_${rid}`);
-    if (!storedPass) {
-      sessionStorage.setItem(`can_edit_${rid}`, 'true');
-      navigate(`/editor?room=${rid}`);
-    } else if (joinPassword.trim() === storedPass) {
-      sessionStorage.setItem(`can_edit_${rid}`, 'true');
-      navigate(`/editor?room=${rid}`);
+    saveDisplayName(rid);
+    if (joinPassword.trim()) {
+      sessionStorage.setItem(`collab_room_pass_${rid}`, joinPassword.trim());
     } else {
+      sessionStorage.removeItem(`collab_room_pass_${rid}`);
+    }
+    const storedPass = localStorage.getItem(`room_pass_${rid}`);
+    if (storedPass && joinPassword.trim() !== storedPass) {
       sessionStorage.removeItem(`can_edit_${rid}`);
       navigate(`/editor?room=${rid}&readonly=1`);
+      return;
     }
+    navigate(`/editor?room=${rid}`);
   };
 
   const copyRoomId = async () => {
@@ -452,6 +466,17 @@ export default function LandingPage() {
                 transition={{ duration: 0.16 }}
               >
                 <div className="lp-form-group">
+                  <label className="lp-label">Your Name</label>
+                  <input
+                    className="lp-input"
+                    value={displayName}
+                    onChange={e => setDisplayName(e.target.value)}
+                    placeholder="Enter your display name (e.g. Alex)"
+                    maxLength={32}
+                  />
+                </div>
+
+                <div className="lp-form-group">
                   <label className="lp-label">Room ID</label>
                   <div className="lp-input-row">
                     <div className="lp-input-with-icon">
@@ -537,6 +562,17 @@ export default function LandingPage() {
                 exit={{ opacity: 0, y: -5 }}
                 transition={{ duration: 0.16 }}
               >
+                <div className="lp-form-group">
+                  <label className="lp-label">Your Name</label>
+                  <input
+                    className="lp-input"
+                    value={displayName}
+                    onChange={e => setDisplayName(e.target.value)}
+                    placeholder="Enter your display name (e.g. Alex)"
+                    maxLength={32}
+                  />
+                </div>
+
                 <div className="lp-form-group">
                   <label className="lp-label">Room ID</label>
                   <input
