@@ -8,7 +8,7 @@ import {
   ChevronDown, ChevronRight, FolderOpen, Folder,
   FilePlus, FolderPlus, Pencil, FolderInput,
   Search, Files,
-  X, Users, Radio, Settings, Sparkles,
+  X, Users, Radio, Settings, Terminal,
   Menu, ArrowLeft, Shield, UserMinus, UserCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -1568,10 +1568,10 @@ export default function EditorPage() {
     socket.on('edit-granted', () => {
       setCanEdit(true);
       sessionStorage.setItem(`can_edit_${roomId}`, 'true');
-      addToast('✅ Write access granted!', 'success');
+      addToast('Write access granted.', 'success');
     });
     socket.on('edit-denied', () => {
-      addToast('❌ Request denied by admin.', 'error');
+      addToast('Request denied by admin.', 'error');
     });
 
     const docs = yjsDocs.current;
@@ -2415,7 +2415,7 @@ export default function EditorPage() {
               }}
               title="CollabCode AI Coding Chatbot"
             >
-              <Sparkles size={12} />
+              <Terminal size={12} strokeWidth={1.5} />
               <span>AI Chat</span>
             </button>
           </div>
@@ -2548,7 +2548,7 @@ export default function EditorPage() {
             }}
             title="CollabCode AI Coding Assistant"
           >
-            <Sparkles size={18} />
+            <Terminal size={18} strokeWidth={1.5} />
           </button>
 
           <div className="cc-act-spacer" />
@@ -3042,7 +3042,7 @@ export default function EditorPage() {
             onClick={() => setWorkspaceMode(prev => prev === 'ai' ? 'code' : 'ai')}
             title="Toggle CollabCode AI Chat"
           >
-            <Sparkles size={11} color="#c084fc" style={{ marginRight: 3 }} />
+            <Terminal size={12} strokeWidth={1.5} style={{ marginRight: 4, color: 'var(--cc-accent)' }} />
             <span>CollabCode AI</span>
           </div>
         </div>
@@ -3133,7 +3133,7 @@ export default function EditorPage() {
             }}
             title="AI Coding Chatbot"
           >
-            <Sparkles size={18} />
+            <Terminal size={18} strokeWidth={1.5} />
             <span>AI Chat</span>
           </button>
 

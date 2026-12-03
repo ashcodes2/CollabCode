@@ -1,43 +1,43 @@
 /* Google Fonts */
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
-/* CollabCode Design System Tokens - Distinctive, Sophisticated Charcoal Theme */
+/* CollabCode Design System Tokens - Ink Bench Theme */
 :root {
   /* Surface Layers */
-  --cc-bg-base:          #0e0f12;   /* Deep midnight obsidian */
-  --cc-bg-nav:           #131418;   /* Header & activity bar */
-  --cc-bg-sidebar:       #121317;   /* Explorer sidebar */
-  --cc-bg-editor:        #15171c;   /* Main code editor */
-  --cc-bg-panel:         #111216;   /* Bottom workspace */
-  --cc-bg-statusbar:     #0c0d10;   /* Footer bar */
+  --cc-bg-base:          #0b0d14;
+  --cc-bg-nav:           #0f121a;
+  --cc-bg-sidebar:       #0d1017;
+  --cc-bg-editor:        #0b0d14;
+  --cc-bg-panel:         #090b10;
+  --cc-bg-statusbar:     #07080d;
   
-  --cc-surface-1:        #181a20;   /* Cards & dropdowns */
-  --cc-surface-2:        #1f2129;   /* Hover states */
-  --cc-surface-3:        #272a34;   /* Active / pressed */
+  --cc-surface-1:        #11141c;
+  --cc-surface-2:        #1a1e28;
+  --cc-surface-3:        #232836;
   
   /* Borders */
-  --cc-border-subtle:    rgba(255, 255, 255, 0.05);
-  --cc-border-default:   rgba(255, 255, 255, 0.08);
-  --cc-border-strong:    rgba(255, 255, 255, 0.14);
-  --cc-border-focus:     #6366f1;
+  --cc-border-subtle:    rgba(238, 240, 245, 0.06);
+  --cc-border-default:   rgba(238, 240, 245, 0.08);
+  --cc-border-strong:    rgba(238, 240, 245, 0.14);
+  --cc-border-focus:     #3b82f6;
 
   /* Typography Colors */
-  --cc-text-primary:     #f1f3f7;
-  --cc-text-secondary:   #9fa6b2;
-  --cc-text-muted:       #606675;
+  --cc-text-primary:     #eef0f5;
+  --cc-text-secondary:   #a3a9b8;
+  --cc-text-muted:       #7a8296;
   --cc-text-code:        #e2e6ed;
 
-  /* Brand Accents - Modern Indigo & Electric Violet */
-  --cc-accent:           #6366f1;   /* Primary Brand Accent */
-  --cc-accent-hover:     #4f46e5;
-  --cc-accent-glow:      rgba(99, 102, 241, 0.15);
-  --cc-accent-gradient:  linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  /* Brand Accent - Cobalt */
+  --cc-accent:           #3b82f6;
+  --cc-accent-hover:     #2563eb;
+  --cc-accent-glow:      rgba(59, 130, 246, 0.14);
+  --cc-accent-gradient:  #3b82f6;
   
   /* Status Colors */
-  --cc-success:          #10b981;
-  --cc-success-dim:      rgba(16, 185, 129, 0.12);
-  --cc-error:            #f43f5e;
-  --cc-error-dim:        rgba(244, 63, 94, 0.12);
+  --cc-success:          #4cc38a;
+  --cc-success-dim:      rgba(76, 195, 138, 0.12);
+  --cc-error:            #e5484d;
+  --cc-error-dim:        rgba(229, 72, 77, 0.12);
   --cc-warning:          #f59e0b;
   --cc-warning-dim:      rgba(245, 158, 11, 0.12);
 
@@ -354,7 +354,7 @@ html, body {
   gap: 8px;
   text-decoration: none;
   color: var(--cc-text-primary);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 13px;
   letter-spacing: -0.01em;
 }
@@ -363,12 +363,12 @@ html, body {
   width: 22px;
   height: 22px;
   border-radius: var(--r-sm);
-  background: var(--cc-accent-gradient);
+  background: var(--cc-surface-2);
+  border: 1px solid var(--cc-border-default);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+  color: var(--cc-accent);
 }
 
 .cc-nav-menus {
@@ -636,7 +636,6 @@ html, body {
   height: 6px;
   border-radius: 50%;
   background: var(--cc-success);
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
 }
 .cc-room-code {
   font-family: var(--font-code);
@@ -757,11 +756,9 @@ html, body {
   border-bottom: 1px solid var(--cc-border-subtle);
 }
 .cc-sidebar-title {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--cc-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cc-text-secondary);
 }
 .cc-sidebar-tools {
   display: flex;
@@ -1080,18 +1077,15 @@ html, body {
   transform: translateY(-0.5px);
 }
 .cc-preview-btn.active {
-  background: rgba(99, 102, 241, 0.18);
-  border-color: var(--cc-accent);
-  color: #a5b4fc;
-  box-shadow: 0 0 12px rgba(99, 102, 241, 0.25);
+  background: var(--cc-accent-glow);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
 }
 .cc-preview-active-indicator {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #10b981;
-  box-shadow: 0 0 6px #10b981;
-  animation: pulse-dot 2s infinite ease-in-out;
+  background: var(--cc-success);
 }
 
 /* ── Split Drag Resizer Handle ────────────────────────────────────────────── */
@@ -1353,16 +1347,16 @@ html, body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 .cc-mode-pill.active.ai {
-  color: #c084fc;
-  background: rgba(192, 132, 252, 0.12);
-  border: 1px solid rgba(192, 132, 252, 0.3);
+  color: #93c5fd;
+  background: var(--cc-accent-glow);
+  border: 1px solid rgba(59, 130, 246, 0.35);
 }
 
 .cc-act-btn.ai-active {
-  color: #c084fc !important;
+  color: var(--cc-accent) !important;
 }
 .cc-act-btn.ai-active::before {
-  background: #c084fc !important;
+  background: var(--cc-accent) !important;
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════
@@ -1422,21 +1416,21 @@ html, body {
   gap: 10px;
 }
 .cc-ai-avatar-badge {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
+  background: var(--cc-surface-2);
+  border: 1px solid var(--cc-border-default);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(168, 85, 247, 0.35);
+  color: var(--cc-accent);
 }
 .cc-ai-name {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--cc-text-primary);
-  line-height: 1.1;
+  line-height: 1.2;
 }
 .cc-ai-sub {
   font-size: 10.5px;
@@ -1508,14 +1502,14 @@ html, body {
   margin-top: 2px;
 }
 .user-row .cc-ai-bubble-avatar {
-  background: var(--cc-surface-3);
-  color: #818cf8;
+  background: var(--cc-surface-2);
+  color: var(--cc-text-primary);
   border: 1px solid var(--cc-border-default);
 }
 .assistant-row .cc-ai-bubble-avatar {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.2), rgba(168, 85, 247, 0.25));
-  color: #c084fc;
-  border: 1px solid rgba(168, 85, 247, 0.3);
+  background: var(--cc-surface-2);
+  color: var(--cc-accent);
+  border: 1px solid var(--cc-border-default);
 }
 
 .cc-ai-message-bubble {
@@ -1810,7 +1804,7 @@ html, body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #c084fc;
+  background: var(--cc-accent);
   animation: pulse-dot 1.4s infinite ease-in-out;
 }
 .cc-ai-typing-indicator .dot:nth-child(2) {
@@ -1864,23 +1858,22 @@ html, body {
   padding: 30px 16px;
 }
 .cc-ai-empty-icon {
-  width: 52px;
-  height: 52px;
+  width: 48px;
+  height: 48px;
   border-radius: 12px;
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.15) 0%, rgba(168, 85, 247, 0.2) 100%);
-  border: 1px solid rgba(168, 85, 247, 0.3);
+  background: var(--cc-surface-2);
+  border: 1px solid var(--cc-border-default);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c084fc;
+  color: var(--cc-accent);
   margin-bottom: 16px;
-  box-shadow: 0 4px 16px rgba(168, 85, 247, 0.2);
 }
 .cc-ai-empty-state h3 {
   font-size: 18px;
-  font-weight: 700;
-  color: #ffffff;
-  margin-bottom: 6px;
+  font-weight: 500;
+  color: var(--cc-text-primary);
+  margin-bottom: 8px;
 }
 .cc-ai-empty-state p {
   font-size: 13px;
@@ -1954,8 +1947,8 @@ html, body {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .cc-ai-input-box:focus-within {
-  border-color: #818cf8;
-  box-shadow: 0 0 0 1px #818cf8, 0 4px 14px rgba(99, 102, 241, 0.15);
+  border-color: var(--cc-accent);
+  box-shadow: 0 0 0 1px var(--cc-accent);
 }
 
 .cc-ai-textarea {
@@ -2002,15 +1995,13 @@ html, body {
   transition: all 0.15s ease;
 }
 .cc-ai-send-btn.active {
-  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-  border-color: #6366f1;
+  background: var(--cc-accent);
+  border-color: var(--cc-accent);
   color: #ffffff;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
 }
 .cc-ai-send-btn.active:hover {
-  transform: translateY(-0.5px);
-  box-shadow: 0 3px 12px rgba(99, 102, 241, 0.5);
+  background: var(--cc-accent-hover);
 }
 
 /* ── Diff Preview Component (Phase 2) ────────────────────────── */
@@ -2283,21 +2274,19 @@ html, body {
   align-items: center;
   gap: 6px;
   padding: 7px 14px;
-  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  background: #16a34a;
   color: #ffffff;
-  border: 1px solid #10b981;
+  border: 1px solid #16a34a;
   border-radius: 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
-  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.3);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .cc-diff-approve-btn:hover:not(:disabled) {
-  background: linear-gradient(135deg, #047857 0%, #059669 100%);
-  transform: translateY(-0.5px);
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.45);
+  background: #15803d;
+  border-color: #15803d;
 }
 
 .cc-diff-reject-btn {
@@ -2995,11 +2984,9 @@ html, body {
 }
 
 .cc-attribution-title {
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--cc-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--cc-text-secondary);
 }
 
 .cc-attribution-list {

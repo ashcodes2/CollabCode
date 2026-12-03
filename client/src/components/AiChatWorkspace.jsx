@@ -14,7 +14,7 @@ import 'prismjs/components/prism-markup';
 import 'prismjs/components/prism-markdown';
 import 'prismjs/components/prism-sql';
 import {
-  Sparkles, Send, Trash2, RotateCcw, Copy, Check, X,
+  Send, Trash2, RotateCcw, Copy, Check, X,
   Bot, User, Code2, AlertCircle, ArrowLeft, Terminal,
   ExternalLink, Lightbulb, FileCode, CheckCircle2,
   XCircle, Layers, FilePlus, FileEdit, Eye, AlertTriangle,
@@ -612,7 +612,7 @@ function TestResultsCard({ testResults, onFixTest, onRunRuntimeTests, onUpdateTe
                     cursor: 'pointer',
                   }}
                 >
-                  <Sparkles size={11} />
+                  <Terminal size={12} strokeWidth={1.5} />
                   <span>Propose Fix with AI</span>
                 </button>
               )}
@@ -1725,7 +1725,7 @@ export default function AiChatWorkspace({
           </button>
           <div className="cc-ai-title-wrap">
             <div className="cc-ai-avatar-badge">
-              <Sparkles size={14} />
+              <Terminal size={16} strokeWidth={1.5} />
             </div>
             <div>
               <div className="cc-ai-name">CollabCode AI</div>
@@ -1788,7 +1788,7 @@ export default function AiChatWorkspace({
                   className={`cc-ai-message-row ${isUser ? 'user-row' : 'assistant-row'}`}
                 >
                   <div className="cc-ai-bubble-avatar">
-                    {isUser ? <User size={13} /> : <Sparkles size={13} />}
+                    {isUser ? <User size={14} strokeWidth={1.5} /> : <Terminal size={14} strokeWidth={1.5} />}
                   </div>
 
                   <div className={`cc-ai-message-bubble ${isUser ? 'user' : 'assistant'}`}>
@@ -1846,7 +1846,7 @@ export default function AiChatWorkspace({
             {isLoading && (
               <div className="cc-ai-message-row assistant-row">
                 <div className="cc-ai-bubble-avatar">
-                  <Sparkles size={13} />
+                  <Terminal size={14} strokeWidth={1.5} />
                 </div>
                 <div className="cc-ai-message-bubble assistant loading">
                   <div className="cc-ai-typing-indicator">
