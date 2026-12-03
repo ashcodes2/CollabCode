@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Code2, Lock, LogIn, Plus, Eye, EyeOff,
-  AlertCircle, Zap, Users, Terminal, Globe, Shield,
+  AlertCircle, Users, Terminal, Globe, Shield,
   ArrowRight, RefreshCw, Copy, Check,
-  GitBranch, Sparkles, Cpu, ArrowUpRight,
+  GitBranch, Cpu, ArrowUpRight,
   Menu, X, Mail,
 } from 'lucide-react';
 import '../index.css';
@@ -17,94 +17,89 @@ function generateRoomId() {
 
 // ── Demo data ─────────────────────────────────────────────────────────────────
 const CODE_LINES = [
-  { text: 'const room = await Room.join(id);',       color: '#60A5FA', delay: 0    },
-  { text: 'room.on("sync", applyYjsUpdate);',        color: '#A78BFA', delay: 0.3  },
-  { text: 'preview.render({ html, css, js });',     color: '#34D399', delay: 0.6  },
-  { text: 'ai.ask("Explain Flexbox layout");',       color: '#F472B6', delay: 0.9  },
-  { text: 'socket.emit("collab-update", payload);',  color: '#60A5FA', delay: 1.2  },
+  { text: '<header class="toolbar">',              color: '#a3a9b8' },
+  { text: '  <button id="themeToggle">Dark</button>', color: '#93c5fd' },
+  { text: '</header>',                             color: '#a3a9b8' },
+  { text: 'themeToggle.addEventListener("click", () => {', color: '#eef0f5' },
+  { text: '  document.body.classList.toggle("dark");', color: '#4cc38a' },
+  { text: '});',                                   color: '#eef0f5' },
 ];
 
 const COLLABORATORS = [
-  { name: 'Alex', color: '#3B82F6', pos: { x: 58,  y: 38  }, delay: 0    },
-  { name: 'Sam',  color: '#8B5CF6', pos: { x: 166, y: 72  }, delay: 0.4  },
-  { name: 'Mia',  color: '#10B981', pos: { x: 106, y: 120 }, delay: 0.8  },
+  { name: 'Alex', color: '#3b82f6', pos: { x: 248, y: 28 } },
+  { name: 'Sam',  color: '#4cc38a', pos: { x: 186, y: 92 } },
 ];
 
 const FEATURES = [
   {
-    icon: <Zap size={18} />,
-    title: 'Real-time CRDT Sync',
-    desc: 'Conflict-free collaborative editing powered by Yjs and WebSockets. Changes from multiple users merge automatically in real time without data loss.',
+    icon: <GitBranch size={16} strokeWidth={1.5} />,
+    title: 'Conflict-free CRDT sync',
+    desc: 'Concurrent edits in HTML, CSS, and JavaScript merge deterministically via Yjs and Socket.IO without locking or overwrites.',
   },
   {
-    icon: <Globe size={18} />,
-    title: 'In-IDE Live Web Preview',
-    desc: 'Build HTML, CSS, and JavaScript projects with an instant iframe preview, live console bridge, and resizable split-pane layout.',
+    icon: <Globe size={16} strokeWidth={1.5} />,
+    title: 'In-IDE live preview',
+    desc: 'Inspect multi-file web projects in a sandboxed iframe preview with persistent storage and captured console output.',
   },
   {
-    icon: <Sparkles size={18} />,
-    title: 'CollabCode AI Assistant',
-    desc: 'Built-in conversational coding assistant with syntax highlighting, Markdown formatting, and copy code actions.',
+    icon: <Terminal size={16} strokeWidth={1.5} />,
+    title: 'CollabCode AI agent',
+    desc: 'Plan multi-step changes, review line-by-line diffs before applying, and run static checks inside the workspace.',
   },
   {
-    icon: <Users size={18} />,
-    title: 'Role-Based Access Control',
-    desc: 'Room admins manage write access. Collaborators follow along in real time, view live updates, or contribute simultaneously with optional password protection.',
+    icon: <Shield size={16} strokeWidth={1.5} />,
+    title: 'Room access and attribution',
+    desc: 'Optional password protection, host controls for edit access, named Monaco cursors, and recent change attribution.',
   },
 ];
 
 const TECH_STACK = [
-  { name: 'React 19',       role: 'Frontend UI framework',             dot: '#61DAFB' },
-  { name: 'Yjs',            role: 'CRDT real-time sync engine',        dot: '#8B5CF6' },
-  { name: 'Monaco Editor',  role: 'Professional code editor surface',  dot: '#3B82F6' },
-  { name: 'Socket.io',      role: 'Bidirectional WebSocket channel',   dot: '#10B981' },
-  { name: 'CollabCode AI',  role: 'Intelligent AI coding assistant',   dot: '#F55036' },
-  { name: 'Node.js',        role: 'Server runtime environment',        dot: '#68A063' },
-  { name: 'Express',        role: 'HTTP API & proxy server',           dot: '#E2E2E2' },
-  { name: 'Vite',           role: 'Fast client build tooling',         dot: '#646CFF' },
-  { name: 'Framer Motion',  role: 'Interactive UI animations',         dot: '#EC4899' },
-  { name: 'Prism.js',       role: 'Markdown syntax highlighting',      dot: '#F59E0B' },
-  { name: 'Three.js',       role: '3D background rendering',           dot: '#06B6D4' },
-  { name: 'Lucide React',   role: 'Clean vector icon system',          dot: '#F97316' },
+  { name: 'React 19',      role: 'Client interface' },
+  { name: 'Yjs',           role: 'CRDT state synchronization' },
+  { name: 'Monaco Editor', role: 'Code editor surface' },
+  { name: 'Socket.IO',     role: 'Real-time room transport' },
+  { name: 'CollabCode AI', role: 'Coding agent and diff engine' },
+  { name: 'Node.js',       role: 'Server runtime' },
+  { name: 'Express',       role: 'HTTP API and proxy' },
+  { name: 'Vite',          role: 'Frontend build tool' },
+  { name: 'Framer Motion', role: 'UI transitions' },
+  { name: 'Lucide React',  role: 'Line icon set' },
 ];
 
 const STEPS = [
-  { num: '01', title: 'Create a room', desc: 'A unique room ID is generated instantly. You become room admin with full edit access and optional password protection.' },
-  { num: '02', title: 'Share the ID', desc: 'Share your room ID with teammates. They connect via WebSocket and immediately receive the live collaborative document state.' },
-  { num: '03', title: 'Code together in real time', desc: 'Every keystroke in HTML, CSS, or JavaScript is synchronized across peers using Yjs CRDT conflict resolution.' },
-  { num: '04', title: 'Live preview & AI assist', desc: 'Inspect your web app in the live in-IDE preview and consult CollabCode AI for guidance and debugging.' },
+  { num: '1', title: 'Create a room', desc: 'Generate a room ID and optional password. You start as host with full control over room settings.' },
+  { num: '2', title: 'Share the room ID', desc: 'Teammates enter their display name and room ID to join with live document and folder sync.' },
+  { num: '3', title: 'Edit with live cursors', desc: 'Every keystroke, file, and nested folder synchronizes across peers with colored cursors and attribution.' },
+  { num: '4', title: 'Preview and review', desc: 'Test changes in the sandboxed preview or ask CollabCode AI for step-by-step diff proposals.' },
 ];
 
-// ── CollabDemo (preserved) ────────────────────────────────────────────────────
+// ── CollabDemo ────────────────────────────────────────────────────────────────
 function CollabDemo() {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 16 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.7, duration: 0.7 }}
+      transition={{ delay: 0.16, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
       className="lp-demo-wrap"
     >
       {/* Window chrome */}
       <div style={{
-        display: 'flex', alignItems: 'center', gap: 5,
-        padding: '7px 12px', borderBottom: '1px solid rgba(255,255,255,0.06)',
-        background: '#161619',
+        display: 'flex', alignItems: 'center', gap: 8,
+        padding: '8px 12px', borderBottom: '1px solid rgba(238, 240, 245, 0.08)',
+        background: '#11141c',
       }}>
-        {['#FF5F57','#FEBC2E','#28C840'].map(c => (
-          <span key={c} style={{ width: 8, height: 8, borderRadius: '50%', background: c }} />
-        ))}
-        <span style={{ marginLeft: 7, fontSize: '0.67rem', color: 'rgba(255,255,255,0.22)', fontFamily: '"JetBrains Mono", monospace' }}>
-          index.html — CollabCode
+        <span style={{ fontSize: 12, color: '#a3a9b8', fontFamily: 'var(--font-code)' }}>
+          index.html
         </span>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
+        <span style={{ fontSize: 12, color: '#7a8296' }}>CollabCode</span>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
           {COLLABORATORS.map(c => (
             <div key={c.name} style={{
-              width: 20, height: 20, borderRadius: '50%',
-              background: c.color, display: 'flex', alignItems: 'center',
-              justifyContent: 'center', fontSize: '0.55rem', fontWeight: 700,
-              color: '#fff', border: '1.5px solid #161619', fontFamily: 'Inter, sans-serif',
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              fontSize: 12, color: '#a3a9b8', fontFamily: 'var(--font-ui)',
             }}>
-              {c.name[0]}
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: c.color }} />
+              {c.name}
             </div>
           ))}
         </div>
@@ -112,43 +107,41 @@ function CollabDemo() {
 
       {/* Code body */}
       <div style={{
-        padding: '10px 14px', position: 'relative',
-        fontFamily: '"JetBrains Mono", monospace', fontSize: 12,
-        background: '#0D0D0F', minHeight: 158,
+        padding: '12px 16px', position: 'relative',
+        fontFamily: 'var(--font-code)', fontSize: 12.5, lineHeight: 1.7,
+        background: '#07080d', minHeight: 164,
       }}>
         {CODE_LINES.map((line, i) => (
-          <motion.div
+          <div
             key={i}
-            initial={{ opacity: 0, x: -8 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 1.1 + i * 0.11, duration: 0.35 }}
-            style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}
+            style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 2 }}
           >
-            <span style={{ color: 'rgba(255,255,255,0.14)', fontSize: 10, width: 14, textAlign: 'right', flexShrink: 0 }}>
+            <span style={{
+              color: '#7a8296', opacity: 0.55, fontSize: 11, width: 16,
+              textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums',
+            }}>
               {i + 1}
             </span>
-            <span style={{ color: line.color, fontSize: 11.5 }}>{line.text}</span>
-          </motion.div>
+            <span style={{ color: line.color }}>{line.text}</span>
+          </div>
         ))}
 
-        {/* Animated cursors */}
+        {/* Remote cursors (signature caret + name tag) */}
         {COLLABORATORS.map(c => (
-          <motion.div
+          <div
             key={c.name}
-            animate={{ opacity: [0.7, 1, 0.7], y: [0, -2, 0] }}
-            transition={{ duration: 2, repeat: Infinity, delay: c.delay, ease: 'easeInOut' }}
             style={{ position: 'absolute', left: c.pos.x, top: c.pos.y, pointerEvents: 'none' }}
           >
             <div style={{
-              background: c.color, color: '#fff',
-              fontSize: 8, fontWeight: 700, padding: '1px 5px',
-              borderRadius: '3px 3px 3px 0', fontFamily: 'Inter, sans-serif',
-              whiteSpace: 'nowrap', marginBottom: 2,
+              background: c.color, color: '#07080d',
+              fontSize: 10, fontWeight: 600, padding: '1px 6px',
+              borderRadius: '4px 4px 4px 0', fontFamily: 'var(--font-ui)',
+              whiteSpace: 'nowrap', marginBottom: 2, lineHeight: 1.3,
             }}>
               {c.name}
             </div>
-            <div style={{ width: 2, height: 14, background: c.color, borderRadius: 1 }} />
-          </motion.div>
+            <div style={{ width: 2, height: 16, background: c.color, borderRadius: 1 }} />
+          </div>
         ))}
       </div>
     </motion.div>
@@ -210,21 +203,21 @@ function Navbar() {
               onClick={() => setMobileMenuOpen(false)}
               className="lp-mobile-nav-link"
             >
-              <Zap size={14} color="#3B82F6" /> Features
+              <GitBranch size={16} strokeWidth={1.5} /> Features
             </a>
             <a
               href="#architecture"
               onClick={() => setMobileMenuOpen(false)}
               className="lp-mobile-nav-link"
             >
-              <Cpu size={14} color="#3B82F6" /> Architecture
+              <Cpu size={16} strokeWidth={1.5} /> Architecture
             </a>
             <a
               href="#tech"
               onClick={() => setMobileMenuOpen(false)}
               className="lp-mobile-nav-link"
             >
-              <Terminal size={14} color="#3B82F6" /> Technology Stack
+              <Terminal size={16} strokeWidth={1.5} /> Stack
             </a>
 
             <div style={{ height: 1, background: 'var(--border-dim)', margin: '6px 0' }} />
@@ -370,72 +363,43 @@ export default function LandingPage() {
       <section className="lp-hero">
         {/* Left: headline + demo */}
         <div>
-          <motion.div
+          <motion.h1
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45 }}
-            className="lp-status-badge"
-          >
-            <span className="lp-status-dot" />
-            Live — no account required
-          </motion.div>
-
-          <motion.h1
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.08, duration: 0.55 }}
+            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
             className="lp-headline"
           >
             Collaborative web editing,{' '}
-            <span className="lp-headline-accent">in the browser.</span>
+            <span className="lp-headline-accent">in the browser</span>
           </motion.h1>
 
           <motion.p
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.18, duration: 0.5 }}
-            className="lp-subtitle"
-          >
-            Real-time collaborative frontend IDE powered by Yjs CRDT synchronization,
-            in-IDE live web preview, integrated Monaco editor, and CollabCode AI coding assistant.
-          </motion.p>
-
-          <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.28, duration: 0.45 }}
-            className="lp-chips"
+            transition={{ delay: 0.08, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            className="lp-subtitle"
           >
-            {[
-              { icon: <Zap size={11} />,      label: 'Yjs CRDT sync'       },
-              { icon: <Globe size={11} />,    label: 'Live web preview'    },
-              { icon: <Sparkles size={11} />, label: 'CollabCode AI'   },
-              { icon: <Shield size={11} />,   label: 'Role-based access'   },
-            ].map(c => (
-              <div key={c.label} className="lp-chip">
-                <span className="lp-chip-icon">{c.icon}</span>
-                {c.label}
-              </div>
-            ))}
-          </motion.div>
+            Edit HTML, CSS, and JavaScript together in real time with Yjs CRDT sync,
+            live preview, and an integrated coding agent.
+          </motion.p>
 
           <CollabDemo />
         </div>
 
         {/* Right: room panel */}
         <motion.div
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ delay: 0.2, duration: 0.55 }}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.12, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
           className="lp-room-panel"
         >
           <div className="lp-room-panel-header">
             <div className="lp-room-logo-icon">
-              <Code2 size={16} color="#3B82F6" />
+              <Code2 size={16} strokeWidth={1.5} />
             </div>
             <div>
               <div className="lp-room-logo-text">CollabCode</div>
-              <div className="lp-room-logo-sub">Start a session in seconds</div>
+              <div className="lp-room-logo-sub">Create a room or join with an ID</div>
             </div>
           </div>
 
@@ -471,7 +435,7 @@ export default function LandingPage() {
                     className="lp-input"
                     value={displayName}
                     onChange={e => setDisplayName(e.target.value)}
-                    placeholder="Enter your display name (e.g. Alex)"
+                    placeholder="Alex"
                     maxLength={32}
                   />
                 </div>
@@ -520,7 +484,7 @@ export default function LandingPage() {
                       type={showCreatePass ? 'text' : 'password'}
                       value={createPassword}
                       onChange={e => setCreatePassword(e.target.value)}
-                      placeholder="Leave blank for open room"
+                      placeholder="Optional"
                       style={{ paddingRight: 36 }}
                     />
                     <button
@@ -568,7 +532,7 @@ export default function LandingPage() {
                     className="lp-input"
                     value={displayName}
                     onChange={e => setDisplayName(e.target.value)}
-                    placeholder="Enter your display name (e.g. Alex)"
+                    placeholder="Alex"
                     maxLength={32}
                   />
                 </div>
@@ -580,7 +544,7 @@ export default function LandingPage() {
                     value={joinRoomId}
                     onChange={e => { setJoinRoomId(e.target.value.toUpperCase()); setJoinError(''); }}
                     onKeyDown={e => e.key === 'Enter' && handleJoin()}
-                    placeholder="Enter Room ID"
+                    placeholder="Room ID"
                   />
                 </div>
 
@@ -658,25 +622,21 @@ export default function LandingPage() {
       >
         <div className="lp-section-header">
           <div className="lp-section-eyebrow">Capabilities</div>
-          <h2 className="lp-section-title">Everything you need to collaborate</h2>
+          <h2 className="lp-section-title">Built for pair and team coding</h2>
           <p className="lp-section-subtitle">
-            Built on proven open-source technology. Fast, reliable, and entirely in the browser.
+            Real-time editing, nested file sync, live preview, and diff-reviewed AI assistance in one workspace.
           </p>
         </div>
         <div className="lp-features-grid">
-          {FEATURES.map((f, i) => (
-            <motion.div
+          {FEATURES.map((f) => (
+            <div
               key={f.title}
               className="lp-feature-card"
-              initial={{ opacity: 0, y: 12 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: i * 0.08, duration: 0.4 }}
             >
               <div className="lp-feature-icon-wrap">{f.icon}</div>
               <h3 className="lp-feature-title">{f.title}</h3>
               <p className="lp-feature-desc">{f.desc}</p>
-            </motion.div>
+            </div>
           ))}
         </div>
       </motion.section>
@@ -692,85 +652,61 @@ export default function LandingPage() {
         viewport={{ once: true, amount: 0.1 }}
       >
         <div className="lp-section-header">
-          <div className="lp-section-eyebrow">How it works</div>
-          <h2 className="lp-section-title">Architecture overview</h2>
+          <div className="lp-section-eyebrow">Architecture</div>
+          <h2 className="lp-section-title">How rooms sync</h2>
           <p className="lp-section-subtitle">
-            A lightweight WebSocket architecture with CRDT synchronization and CollabCode AI acceleration.
+            Yjs CRDT documents stream deltas over Socket.IO while AI proposals stay behind explicit diff approval.
           </p>
         </div>
 
         {/* Flow diagram */}
         <div className="lp-arch-flow">
-          <motion.div
-            className="lp-arch-node"
-            initial={{ opacity: 0, y: 10 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.05 }}
-          >
-            <div className="lp-arch-node-icon" style={{ color: '#3B82F6' }}>
-              <Code2 size={20} />
+          <div className="lp-arch-node">
+            <div className="lp-arch-node-icon" style={{ color: '#3b82f6' }}>
+              <Code2 size={16} strokeWidth={1.5} />
             </div>
             <div className="lp-arch-node-label">Browser Clients</div>
-            <div className="lp-arch-node-sub">React · Monaco<br/>Yjs CRDT & Live Preview</div>
-          </motion.div>
-
-          <div className="lp-arch-connector">
-            <div style={{ color: 'rgba(255,255,255,0.18)', fontSize: '0.7rem' }}>⟷</div>
-            <div className="lp-arch-connector-line" />
-            <div className="lp-arch-connector-label">Socket.io</div>
+            <div className="lp-arch-node-sub">React · Monaco<br/>Yjs CRDT &amp; Live Preview</div>
           </div>
 
-          <motion.div
-            className="lp-arch-node"
-            initial={{ opacity: 0, y: 10 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.12 }}
-          >
-            <div className="lp-arch-node-icon" style={{ color: '#10B981' }}>
-              <Cpu size={20} />
+          <div className="lp-arch-connector">
+            <div className="lp-arch-connector-line" />
+            <div className="lp-arch-connector-label">Socket.IO</div>
+          </div>
+
+          <div className="lp-arch-node">
+            <div className="lp-arch-node-icon">
+              <Cpu size={16} strokeWidth={1.5} />
             </div>
             <div className="lp-arch-node-label">Node.js Server</div>
-            <div className="lp-arch-node-sub">Express · Socket.io<br/>Room relay & AI Proxy</div>
-          </motion.div>
-
-          <div className="lp-arch-connector">
-            <div style={{ color: 'rgba(255,255,255,0.18)', fontSize: '0.7rem' }}>→</div>
-            <div className="lp-arch-connector-line" />
-            <div className="lp-arch-connector-label">HTTPS API</div>
+            <div className="lp-arch-node-sub">Express · Socket.IO<br/>Room relay &amp; permissions</div>
           </div>
 
-          <motion.div
-            className="lp-arch-node"
-            initial={{ opacity: 0, y: 10 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.2 }}
-          >
-            <div className="lp-arch-node-icon" style={{ color: '#F55036' }}>
-              <Sparkles size={20} />
+          <div className="lp-arch-connector">
+            <div className="lp-arch-connector-line" />
+            <div className="lp-arch-connector-label">HTTPS</div>
+          </div>
+
+          <div className="lp-arch-node">
+            <div className="lp-arch-node-icon">
+              <Terminal size={16} strokeWidth={1.5} />
             </div>
             <div className="lp-arch-node-label">CollabCode AI</div>
-            <div className="lp-arch-node-sub">Intelligent coding<br/>assistant &amp; agent</div>
-          </motion.div>
+            <div className="lp-arch-node-sub">Coding assistant<br/>&amp; diff proposals</div>
+          </div>
         </div>
 
         {/* Steps */}
         <div className="lp-steps-grid">
-          {STEPS.map((s, i) => (
-            <motion.div
+          {STEPS.map((s) => (
+            <div
               key={s.num}
               className="lp-step-card"
-              initial={{ opacity: 0, y: 10 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: i * 0.07, duration: 0.4 }}
             >
               <div className="lp-step-num">{s.num}</div>
               <div className="lp-step-title">{s.title}</div>
               <div className="lp-step-desc">{s.desc}</div>
-            </motion.div>
+            </div>
           ))}
         </div>
       </motion.section>
@@ -786,25 +722,21 @@ export default function LandingPage() {
         viewport={{ once: true, amount: 0.1 }}
       >
         <div className="lp-section-header">
-          <div className="lp-section-eyebrow">Technology</div>
-          <h2 className="lp-section-title">Built with modern open-source tools</h2>
+          <div className="lp-section-eyebrow">Stack</div>
+          <h2 className="lp-section-title">Core components</h2>
         </div>
         <div className="lp-tech-grid">
-          {TECH_STACK.map((t, i) => (
-            <motion.div
+          {TECH_STACK.map((t) => (
+            <div
               key={t.name}
               className="lp-tech-card"
-              initial={{ opacity: 0 }}
-              whileInView={{ opacity: 1 }}
-              viewport={{ once: true }}
-              transition={{ delay: i * 0.035, duration: 0.35 }}
             >
-              <div className="lp-tech-dot" style={{ background: t.dot }} />
+              <div className="lp-tech-dot" />
               <div>
                 <div className="lp-tech-name">{t.name}</div>
                 <div className="lp-tech-role">{t.role}</div>
               </div>
-            </motion.div>
+            </div>
           ))}
         </div>
       </motion.section>
