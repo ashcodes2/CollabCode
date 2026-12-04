@@ -1451,7 +1451,7 @@ export default function AiChatWorkspace({
       });
 
       // Build the request payload including roomId and fileTree for agent tools
-      const requestPayload = { messages: payloadMessages };
+      const requestPayload = { messages: payloadMessages, stream: true };
       if (roomId) requestPayload.roomId = roomId;
       if (effectiveTaskPlan) requestPayload.taskPlan = effectiveTaskPlan;
       // Send a lightweight snapshot of the file tree for Vercel serverless (which has no in-memory fileTrees)
@@ -1482,7 +1482,10 @@ export default function AiChatWorkspace({
         try {
           const attemptRes = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'text/event-stream, application/json',
+            },
             body: JSON.stringify(requestPayload),
             signal: controller.signal,
           });
@@ -1530,8 +1533,96 @@ export default function AiChatWorkspace({
         throw new Error(lastErrorMessage || 'Could not connect to any CollabCode AI chat endpoint.');
       }
 
-      const data = await res.json();
-      if (!data.message || !data.message.content) {
+      const contentType = res.headers.get('content-type') || '';
+      let data = null;
+      const streamMsgId = `assistant-${Date.now()}`;
+      let hasStreamPlaceholder = false;
+
+      if (contentType.includes('text/event-stream') && res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuffer = '';
+        let streamedText = '';
+        let streamTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+        const upsertStreamBubble = (nextContent) => {
+          setMessages(prev => {
+            if (!hasStreamPlaceholder) {
+              hasStreamPlaceholder = true;
+              return [
+                ...prev,
+                {
+                  id: streamMsgId,
+                  role: 'assistant',
+                  content: nextContent,
+                  timestamp: streamTimestamp,
+                },
+              ];
+            }
+            return prev.map(m => (m.id === streamMsgId ? { ...m, content: nextContent } : m));
+          });
+        };
+
+        const processEventBlock = (block) => {
+          const lines = block.split(/\r?\n/);
+          let eventName = 'message';
+          const dataLines = [];
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length === 0) return;
+          const rawData = dataLines.join('\n');
+          let parsed;
+          try {
+            parsed = JSON.parse(rawData);
+          } catch {
+            return;
+          }
+          if (eventName === 'delta' && typeof parsed.content === 'string') {
+            streamedText += parsed.content;
+            upsertStreamBubble(streamedText);
+          } else if (eventName === 'done') {
+            data = parsed;
+          } else if (eventName === 'error') {
+            const err = new Error(parsed.error || 'CollabCode AI streaming error.');
+            err.status = parsed.status;
+            throw err;
+          }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
+            const blocks = sseBuffer.split(/\r?\n\r?\n/);
+            sseBuffer = blocks.pop() || '';
+            for (const block of blocks) {
+              if (block.trim()) processEventBlock(block);
+            }
+          }
+          if (sseBuffer.trim()) {
+            processEventBlock(sseBuffer);
+          }
+        } catch (streamErr) {
+          if (hasStreamPlaceholder) {
+            setMessages(prev => prev.filter(m => m.id !== streamMsgId));
+          }
+          throw streamErr;
+        }
+
+        if (!data && streamedText) {
+          data = { success: true, message: { role: 'assistant', content: streamedText } };
+        }
+      } else {
+        data = await res.json();
+      }
+
+      if (!data?.message || !data.message.content) {
+        if (hasStreamPlaceholder) {
+          setMessages(prev => prev.filter(m => m.id !== streamMsgId));
+        }
         throw new Error('Received an empty response from AI service.');
       }
 
@@ -1540,7 +1631,7 @@ export default function AiChatWorkspace({
       }
 
       const assistantMessage = {
-        id: `assistant-${Date.now()}`,
+        id: streamMsgId,
         role: 'assistant',
         content: data.message.content,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -1554,6 +1645,9 @@ export default function AiChatWorkspace({
         const synced = data.taskPlan
           ? prev.map(m => m.taskPlan?.planId === data.taskPlan.planId ? { ...m, taskPlan: data.taskPlan } : m)
           : prev;
+        if (hasStreamPlaceholder) {
+          return synced.map(m => (m.id === streamMsgId ? assistantMessage : m));
+        }
         return [...synced, assistantMessage];
       });
     } catch (err) {

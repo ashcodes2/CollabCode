@@ -1176,9 +1176,101 @@ function shouldFallbackOnError(err) {
   return err.code === 'ENOTFOUND' || err.cause?.code === 'ENOTFOUND' || msg.includes('fetch failed');
 }
 
-async function callProvider(provider, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat' } = {}) {
+async function consumeOpenAiSseStream(response, onToken) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return response.json();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let model = null;
+  let usage = null;
+  let finishReason = null;
+  let fullContent = '';
+  let hasToolCalls = false;
+  const toolCallsMap = new Map();
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line || !line.startsWith('data:')) continue;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === '[DONE]') continue;
+
+      let chunk;
+      try {
+        chunk = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+
+      if (chunk.model) model = chunk.model;
+      if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+
+      const delta = choice.delta || {};
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        fullContent += delta.content;
+        if (!hasToolCalls && typeof onToken === 'function') {
+          onToken(delta.content);
+        }
+      }
+
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+        hasToolCalls = true;
+        for (const tc of delta.tool_calls) {
+          const idx = tc.index ?? 0;
+          if (!toolCallsMap.has(idx)) {
+            toolCallsMap.set(idx, {
+              id: tc.id || `call_${idx}`,
+              type: tc.type || 'function',
+              function: { name: '', arguments: '' },
+            });
+          }
+          const entry = toolCallsMap.get(idx);
+          if (tc.id) entry.id = tc.id;
+          if (tc.function?.name) entry.function.name += tc.function.name;
+          if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+        }
+      }
+    }
+  }
+
+  const toolCalls = [...toolCallsMap.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, v]) => v);
+
+  return {
+    model,
+    usage,
+    choices: [
+      {
+        finish_reason: finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+        message: {
+          role: 'assistant',
+          content: fullContent || null,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+      },
+    ],
+  };
+}
+
+async function callProvider(provider, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat', stream = false, onToken = null } = {}) {
   const effectiveMaxTokens = provider.name === 'openrouter' ? Math.max(maxTokens, 2000) : maxTokens;
   const payload = { model: provider.model, messages, temperature: 0.5, max_tokens: effectiveMaxTokens };
+  if (stream) {
+    payload.stream = true;
+    payload.stream_options = { include_usage: true };
+  }
   if (Array.isArray(tools) && tools.length > 0) {
     payload.tools = tools;
     payload.tool_choice = toolChoice;
@@ -1246,7 +1338,9 @@ async function callProvider(provider, messages, { tools = null, toolChoice = 'au
       throw err;
     }
 
-    const data = await resp.json();
+    const data = stream
+      ? await consumeOpenAiSseStream(resp, onToken)
+      : await resp.json();
     const choice = data?.choices?.[0];
     const msg = choice?.message;
     const hasToolCalls = Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0;
@@ -1280,12 +1374,22 @@ async function callWithFallback(providers, startIndex, messages, options) {
   let lastError = null;
   for (let idx = startIndex; idx < providers.length; idx++) {
     const provider = providers[idx];
+    let emittedAny = false;
+    const wrappedOptions = options?.stream && typeof options?.onToken === 'function'
+      ? {
+          ...options,
+          onToken: (tok) => {
+            emittedAny = true;
+            options.onToken(tok);
+          },
+        }
+      : options;
     try {
-      const data = await callProvider(provider, messages, options);
+      const data = await callProvider(provider, messages, wrappedOptions);
       return { data, providerIndex: idx, fallbackUsed: idx > startIndex };
     } catch (err) {
       lastError = err;
-      if (idx + 1 < providers.length && shouldFallbackOnError(err)) {
+      if (idx + 1 < providers.length && !emittedAny && shouldFallbackOnError(err)) {
         const nextProvider = providers[idx + 1];
         console.warn(
           `[AI Fallback Vercel] Provider ${provider.name} (${provider.model}) failed (status=${err.status || err.name || 'ERR'}, reason="${err.message}"). Switching to ${nextProvider.name} (${nextProvider.model}).`
@@ -1307,6 +1411,32 @@ export default async function handler(req, res) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
+
+  const wantsStream = Boolean(req.body?.stream) || String(req.headers.accept || '').includes('text/event-stream');
+  let sseStarted = false;
+  const startSse = () => {
+    if (sseStarted) return;
+    sseStarted = true;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+  };
+  const sendSse = (event, data) => {
+    if (!sseStarted) startSse();
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.flush?.();
+  };
+  const sendPayload = (payload) => {
+    if (!wantsStream) return res.status(200).json(payload);
+    startSse();
+    if (payload?.message?.content) {
+      sendSse('delta', { content: payload.message.content });
+    }
+    sendSse('done', payload);
+    return res.end();
+  };
 
   try {
     const { messages, fileTree: clientFileTree, taskPlan: clientTaskPlan } = req.body || {};
@@ -1342,7 +1472,7 @@ export default async function handler(req, res) {
     if (deterministicResult) {
       usageTracker.deterministicBypassCount += 1;
       console.log(`[Groq Usage Vercel] deterministic bypass reason=${deterministicResult.reason} in=0 out=0 total=0`);
-      return res.status(200).json({
+      return sendPayload({
         success: true,
         message: { role: 'assistant', content: deterministicResult.content },
         model: 'deterministic-local',
@@ -1371,7 +1501,7 @@ export default async function handler(req, res) {
       const cached = recentResponseCache.get(dedupeKey);
       if (cached && (Date.now() - cached.timestamp) < DEDUPE_CACHE_TTL_MS) {
         usageTracker.dedupedCount += 1;
-        return res.status(200).json({
+        return sendPayload({
           ...cached.payload,
           usage: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, deterministic: false, deduped: true },
         });
@@ -1380,13 +1510,18 @@ export default async function handler(req, res) {
       if (inFlightRequests.has(dedupeKey)) {
         usageTracker.dedupedCount += 1;
         const sharedPayload = await inFlightRequests.get(dedupeKey);
-        return res.status(200).json({
+        return sendPayload({
           ...sharedPayload,
           usage: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, deterministic: false, deduped: true },
         });
       }
     }
 
+    if (wantsStream) {
+      startSse();
+    }
+
+    let streamedAnyToken = false;
     const executeVercelTurn = async () => {
       const snapshot = hasProject
         ? buildCompactFileSnapshot(fileTree, lastUserText, activeTaskPlan)
@@ -1450,6 +1585,13 @@ export default async function handler(req, res) {
           toolChoice: 'auto',
           maxTokens: reqMaxTokens,
           purpose,
+          stream: wantsStream,
+          onToken: wantsStream
+            ? (tok) => {
+                streamedAnyToken = true;
+                sendSse('delta', { content: tok });
+              }
+            : null,
         });
         activeProviderIndex = fallbackResult.providerIndex;
         const data = fallbackResult.data;
@@ -1641,22 +1783,37 @@ export default async function handler(req, res) {
         const oldestKey = recentResponseCache.keys().next().value;
         recentResponseCache.delete(oldestKey);
       }
+      if (wantsStream) {
+        if (!streamedAnyToken && responsePayload?.message?.content) {
+          sendSse('delta', { content: responsePayload.message.content });
+        }
+        sendSse('done', responsePayload);
+        return res.end();
+      }
       return res.status(200).json(responsePayload);
     } finally {
       inFlightRequests.delete(dedupeKey);
     }
   } catch (error) {
+    const sendErr = (status, errMsg) => {
+      if (wantsStream) {
+        sendSse('error', { error: errMsg, status });
+        return res.end();
+      }
+      return res.status(status).json({ error: errMsg });
+    };
+
     if (error.name === 'AbortError') {
-      return res.status(504).json({ error: 'Request timed out. Please try again.' });
+      return sendErr(504, 'Request timed out. Please try again.');
     }
 
     console.error('[AI Chat Vercel] Error:', error.message);
 
-    if (error.status === 401) return res.status(401).json({ error: 'Authentication failure: Invalid AI service credentials.' });
-    if (error.status === 404) return res.status(404).json({ error: 'CollabCode AI model is currently unavailable.' });
-    if (error.status === 429) return res.status(429).json({ error: 'Rate limit exceeded: CollabCode AI is temporarily busy. Please wait.' });
-    if (error.status >= 500) return res.status(502).json({ error: 'CollabCode AI service error. Please try again.' });
+    if (error.status === 401) return sendErr(401, 'Authentication failure: Invalid AI service credentials.');
+    if (error.status === 404) return sendErr(404, 'CollabCode AI model is currently unavailable.');
+    if (error.status === 429) return sendErr(429, 'Rate limit exceeded: CollabCode AI is temporarily busy. Please wait.');
+    if (error.status >= 500) return sendErr(502, 'CollabCode AI service error. Please try again.');
 
-    return res.status(500).json({ error: 'An internal error occurred while communicating with CollabCode AI.' });
+    return sendErr(500, 'An internal error occurred while communicating with CollabCode AI.');
   }
 }

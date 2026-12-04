@@ -175,3 +175,46 @@ test('executeTool parses stringified nested JSON array arguments for create_task
   assert.equal(propRes.proposal.changes.length, 1);
   assert.equal(propRes.proposal.changes[0].path, 'style.css');
 });
+
+test('callWithFallback streams SSE delta tokens and falls back before first token on error', async () => {
+  const origFetch = globalThis.fetch;
+  const providers = [
+    { name: 'openrouter', url: 'https://mock.openrouter/v1', apiKey: 'or-k', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', headers: {}, timeoutMs: 5000 },
+    { name: 'groq', url: 'https://mock.groq/v1', apiKey: 'gr-k', model: 'openai/gpt-oss-120b', headers: {}, timeoutMs: 5000 },
+  ];
+
+  globalThis.fetch = async (url) => {
+    if (url === providers[0].url) {
+      return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const sseBody = [
+      'data: {"model":"openai/gpt-oss-120b","choices":[{"delta":{"content":"Hello "}}]}\n\n',
+      'data: {"model":"openai/gpt-oss-120b","choices":[{"delta":{"content":"world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(sseBody));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+
+  try {
+    const tokens = [];
+    const res = await callWithFallback(providers, 0, [{ role: 'user', content: 'hi' }], {
+      purpose: 'sse_test',
+      stream: true,
+      onToken: (tok) => tokens.push(tok),
+    });
+    assert.equal(res.providerIndex, 1);
+    assert.equal(res.fallbackUsed, true);
+    assert.deepEqual(tokens, ['Hello ', 'world']);
+    assert.equal(res.data.choices[0].message.content, 'Hello world');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

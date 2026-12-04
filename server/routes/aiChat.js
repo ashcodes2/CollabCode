@@ -534,12 +534,100 @@ function shouldFallbackOnError(err) {
   );
 }
 
+async function consumeOpenAiSseStream(response, onToken) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return response.json();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let model = null;
+  let usage = null;
+  let finishReason = null;
+  let fullContent = '';
+  let hasToolCalls = false;
+  const toolCallsMap = new Map();
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line || !line.startsWith('data:')) continue;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === '[DONE]') continue;
+
+      let chunk;
+      try {
+        chunk = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+
+      if (chunk.model) model = chunk.model;
+      if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+
+      const delta = choice.delta || {};
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        fullContent += delta.content;
+        if (!hasToolCalls && typeof onToken === 'function') {
+          onToken(delta.content);
+        }
+      }
+
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+        hasToolCalls = true;
+        for (const tc of delta.tool_calls) {
+          const idx = tc.index ?? 0;
+          if (!toolCallsMap.has(idx)) {
+            toolCallsMap.set(idx, {
+              id: tc.id || `call_${idx}`,
+              type: tc.type || 'function',
+              function: { name: '', arguments: '' },
+            });
+          }
+          const entry = toolCallsMap.get(idx);
+          if (tc.id) entry.id = tc.id;
+          if (tc.function?.name) entry.function.name += tc.function.name;
+          if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+        }
+      }
+    }
+  }
+
+  const toolCalls = [...toolCallsMap.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, v]) => v);
+
+  return {
+    model,
+    usage,
+    choices: [
+      {
+        finish_reason: finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+        message: {
+          role: 'assistant',
+          content: fullContent || null,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+      },
+    ],
+  };
+}
+
 /**
  * Call a single AI provider (OpenRouter or Groq) with messages and optional tools.
  * Rule 3: Never auto-retry on HTTP 429, TPD quota limits, or AbortError.
  * Rule 6: Log every request's provider, model, input/output/total tokens, and purpose.
  */
-async function callProvider(provider, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat', roomId = null } = {}) {
+async function callProvider(provider, messages, { tools = null, toolChoice = 'auto', maxTokens = 2000, purpose = 'agent_chat', roomId = null, stream = false, onToken = null } = {}) {
   const effectiveMaxTokens = provider.name === 'openrouter' ? Math.max(maxTokens, 2000) : maxTokens;
   const payload = {
     model: provider.model,
@@ -547,6 +635,11 @@ async function callProvider(provider, messages, { tools = null, toolChoice = 'au
     temperature: 0.5,
     max_tokens: effectiveMaxTokens,
   };
+
+  if (stream) {
+    payload.stream = true;
+    payload.stream_options = { include_usage: true };
+  }
 
   if (Array.isArray(tools) && tools.length > 0) {
     payload.tools = tools;
@@ -640,7 +733,9 @@ async function callProvider(provider, messages, { tools = null, toolChoice = 'au
       throw error;
     }
 
-    const data = await response.json();
+    const data = stream
+      ? await consumeOpenAiSseStream(response, onToken)
+      : await response.json();
     const choice = data?.choices?.[0];
     const msg = choice?.message;
     const hasToolCalls = Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0;
@@ -683,13 +778,23 @@ async function callWithFallback(providers, startIndex, messages, options) {
   let lastError = null;
   for (let idx = startIndex; idx < providers.length; idx++) {
     const provider = providers[idx];
+    let emittedAny = false;
+    const wrappedOptions = options?.stream && typeof options?.onToken === 'function'
+      ? {
+          ...options,
+          onToken: (tok) => {
+            emittedAny = true;
+            options.onToken(tok);
+          },
+        }
+      : options;
     try {
-      const data = await callProvider(provider, messages, options);
+      const data = await callProvider(provider, messages, wrappedOptions);
       return { data, providerIndex: idx, fallbackUsed: idx > startIndex };
     } catch (err) {
       lastError = err;
       const hasNext = idx + 1 < providers.length;
-      if (hasNext && shouldFallbackOnError(err)) {
+      if (hasNext && !emittedAny && shouldFallbackOnError(err)) {
         const nextProvider = providers[idx + 1];
         usageTracker.fallbackCount += 1;
         console.warn(
@@ -708,6 +813,32 @@ async function callWithFallback(providers, startIndex, messages, options) {
  * AI Agent with tool-calling support via Groq API
  */
 router.post('/chat', async (req, res) => {
+  const wantsStream = Boolean(req.body?.stream) || String(req.headers.accept || '').includes('text/event-stream');
+  let sseStarted = false;
+  const startSse = () => {
+    if (sseStarted) return;
+    sseStarted = true;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+  };
+  const sendSse = (event, data) => {
+    if (!sseStarted) startSse();
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.flush?.();
+  };
+  const sendPayload = (payload) => {
+    if (!wantsStream) return res.json(payload);
+    startSse();
+    if (payload?.message?.content) {
+      sendSse('delta', { content: payload.message.content });
+    }
+    sendSse('done', payload);
+    return res.end();
+  };
+
   try {
     const { messages, roomId, fileTree: clientFileTree, taskPlan: clientTaskPlan } = req.body;
 
@@ -773,7 +904,7 @@ router.post('/chat', async (req, res) => {
     if (deterministicResult) {
       usageTracker.deterministicBypassCount += 1;
       console.log(`[Groq Usage] deterministic bypass reason=${deterministicResult.reason} in=0 out=0 total=0`);
-      return res.json({
+      return sendPayload({
         success: true,
         message: {
           role: 'assistant',
@@ -814,7 +945,7 @@ router.post('/chat', async (req, res) => {
       if (cached && (Date.now() - cached.timestamp) < DEDUPE_CACHE_TTL_MS) {
         usageTracker.dedupedCount += 1;
         console.log(`[Groq Usage] cache dedupe hit key=${dedupeKey.slice(0, 10)} in=0 out=0 total=0`);
-        return res.json({
+        return sendPayload({
           ...cached.payload,
           usage: {
             calls: 0,
@@ -831,7 +962,7 @@ router.post('/chat', async (req, res) => {
         usageTracker.dedupedCount += 1;
         console.log(`[Groq Usage] in-flight dedupe wait key=${dedupeKey.slice(0, 10)}`);
         const sharedPayload = await inFlightRequests.get(dedupeKey);
-        return res.json({
+        return sendPayload({
           ...sharedPayload,
           usage: {
             calls: 0,
@@ -845,6 +976,11 @@ router.post('/chat', async (req, res) => {
       }
     }
 
+    if (wantsStream) {
+      startSse();
+    }
+
+    let streamedAnyToken = false;
     const executeAgentTurn = async () => {
       const snapshot = hasProjectContext
         ? buildCompactFileSnapshot(fileTree, lastUserText, activeTaskPlan)
@@ -913,6 +1049,13 @@ router.post('/chat', async (req, res) => {
           maxTokens: reqMaxTokens,
           purpose,
           roomId,
+          stream: wantsStream,
+          onToken: wantsStream
+            ? (tok) => {
+                streamedAnyToken = true;
+                sendSse('delta', { content: tok });
+              }
+            : null,
         });
         activeProviderIndex = fallbackResult.providerIndex;
         const data = fallbackResult.data;
@@ -1142,42 +1285,56 @@ router.post('/chat', async (req, res) => {
         const oldestKey = recentResponseCache.keys().next().value;
         recentResponseCache.delete(oldestKey);
       }
+      if (wantsStream) {
+        if (!streamedAnyToken && responsePayload?.message?.content) {
+          sendSse('delta', { content: responsePayload.message.content });
+        }
+        sendSse('done', responsePayload);
+        return res.end();
+      }
       return res.json(responsePayload);
     } finally {
       inFlightRequests.delete(dedupeKey);
     }
   } catch (error) {
+    const sendErr = (status, errMsg) => {
+      if (wantsStream) {
+        sendSse('error', { error: errMsg, status });
+        return res.end();
+      }
+      return res.status(status).json({ error: errMsg });
+    };
+
     if (error.name === 'AbortError') {
       console.error('[AI Agent] AI provider request timed out.');
-      return res.status(504).json({
-        error: 'Network timeout: CollabCode AI request timed out. Please try again.',
-      });
+      return sendErr(504, 'Network timeout: CollabCode AI request timed out. Please try again.');
     }
 
     console.error('[AI Agent] Error:', error.message);
 
     if (error.status === 401) {
-      return res.status(401).json({ error: 'Authentication failure: Invalid AI service credentials in server configuration.' });
+      return sendErr(401, 'Authentication failure: Invalid AI service credentials in server configuration.');
     }
     if (error.status === 404) {
-      return res.status(404).json({ error: 'AI service model was not found or is currently unavailable.' });
+      return sendErr(404, 'AI service model was not found or is currently unavailable.');
     }
     if (error.status === 429) {
-      return res.status(429).json({ error: 'Rate limit exceeded: CollabCode AI is temporarily busy. Please wait a moment before sending another message.' });
+      return sendErr(429, 'Rate limit exceeded: CollabCode AI is temporarily busy. Please wait a moment before sending another message.');
     }
     if (error.status === 400) {
-      return res.status(400).json({ error: `Bad request to CollabCode AI: ${error.message}` });
+      return sendErr(400, `Bad request to CollabCode AI: ${error.message}`);
     }
     if (error.status >= 500) {
-      return res.status(502).json({ error: 'CollabCode AI service error: The AI service is experiencing issues. Please try again.' });
+      return sendErr(502, 'CollabCode AI service error: The AI service is experiencing issues. Please try again.');
     }
 
     const isNetworkError = error.code === 'ENOTFOUND' || error.cause?.code === 'ENOTFOUND' || error.message.includes('fetch failed');
-    return res.status(isNetworkError ? 503 : 500).json({
-      error: isNetworkError
+    return sendErr(
+      isNetworkError ? 503 : 500,
+      isNetworkError
         ? 'Network error: Backend could not reach CollabCode AI service. Please check server internet connectivity.'
-        : 'An internal error occurred while communicating with CollabCode AI.',
-    });
+        : 'An internal error occurred while communicating with CollabCode AI.'
+    );
   }
 });
 
